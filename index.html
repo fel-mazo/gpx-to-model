@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Trail Relief</title>
+    <meta name="description" content="Turn a GPX track into a multi-colour, 3D-printable terrain model, right in your browser." />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&display=swap"
+    />
+  </head>
+  <body>
+    <aside class="panel">
+      <header class="masthead">
+        <div class="contours" data-seed="1.7" aria-hidden="true"></div>
+        <h1>Trail relief</h1>
+        <p>Turn a GPX track into a terrain model you can print, one filament per landscape.</p>
+      </header>
+
+      <section class="group">
+        <h2>Track</h2>
+        <div class="track-row">
+          <label class="btn file">
+            <input id="file" class="sr-only" type="file" accept=".gpx,application/gpx+xml" />
+            Open GPX file
+          </label>
+          <select id="sample" class="btn ghost" aria-label="Load a sample track">
+            <option value="" selected hidden>Load sample…</option>
+            <option value="lac-blanc">Lac Blanc — Chamonix</option>
+            <option value="gr20">GR20 — Corsica</option>
+          </select>
+        </div>
+        <p id="track-name" class="meta">No track yet. You can also drop a .gpx file anywhere on the page.</p>
+      </section>
+
+      <section class="group">
+        <h2>Area and print size</h2>
+        <div class="fields" data-group="area"></div>
+      </section>
+
+      <section class="group">
+        <h2>Relief</h2>
+        <div class="fields" data-group="relief"></div>
+        <div class="label-row">
+          <label class="field toggle"><input id="label-on" type="checkbox" checked /><span>Plinth label</span></label>
+          <input id="label-text" class="input" type="text" maxlength="80" aria-label="Plinth label text" placeholder="Track name, distance, D+" />
+        </div>
+        <p id="label-note" class="texture-note" hidden>Label too long for this plinth — shorten it or raise the plinth</p>
+      </section>
+
+      <section class="group">
+        <h2>Track ridge</h2>
+        <div class="fields" data-group="path"></div>
+      </section>
+
+      <section class="group">
+        <h2>Landscape</h2>
+        <div class="fields" data-group="terrain"></div>
+      </section>
+
+      <section id="filaments" class="group">
+        <h2>Filaments</h2>
+        <div id="color-by" class="seg" role="group" aria-label="Colour by">
+          <span>Colour by</span>
+          <button type="button" data-mode="elevation">Elevation</button>
+          <button type="button" data-mode="landcover">Land cover</button>
+        </div>
+        <div class="filament-head">
+          <label class="field lc-only">
+            <span>Filaments</span>
+            <select id="filament-count" class="input"></select>
+          </label>
+          <label class="field el-only">
+            <span>Bands</span>
+            <select id="band-count" class="input"></select>
+          </label>
+          <p id="filament-hint" class="hint"></p>
+        </div>
+        <ol id="slots" class="slots" aria-label="Filament colours"></ol>
+        <ul id="bands" class="legend bands el-only" aria-label="Elevation bands and their filament"></ul>
+        <p class="caption el-only">Detected, shown as surface texture</p>
+        <ul id="legend" class="legend" aria-label="Terrain classes and their filament"></ul>
+        <p class="hint">A coloured track spans every layer it climbs through — expect ≈+3–4 h on alpine terrain.</p>
+        <p id="texture-note" class="texture-note" hidden>
+          Surface texture is off — classes sharing a filament will look identical.
+        </p>
+      </section>
+
+      <section class="group">
+        <h2>Size check</h2>
+        <div class="fields view-fields">
+          <label class="field">
+            <span>Size reference</span>
+            <select id="reference" class="input">
+              <option value="none">None</option>
+              <option value="card" selected>Credit card</option>
+              <option value="coin">1 € coin</option>
+              <option value="battery">AA battery</option>
+              <option value="phone">Smartphone</option>
+              <option value="can">Soda can</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Print bed</span>
+            <select id="bed" class="input">
+              <option value="none">None</option>
+              <option value="h2d" selected>Bambu H2D · 300 × 320 (both nozzles)</option>
+              <option value="h2d-1">Bambu H2D · 325 × 320 (single nozzle)</option>
+              <option value="256x256">Bambu X1 / P1 / A1 · 256 × 256</option>
+              <option value="180x180">Bambu A1 mini · 180 × 180</option>
+              <option value="250x210">Prusa MK4 · 250 × 210</option>
+              <option value="250x220">Prusa Core One · 250 × 220</option>
+              <option value="220x220">Ender 3 · 220 × 220</option>
+            </select>
+          </label>
+        </div>
+      </section>
+
+      <div class="run">
+        <button id="generate" class="btn primary" type="button" disabled>Generate model</button>
+        <progress id="progress" hidden></progress>
+        <p id="status" class="status" role="status" aria-live="polite">Load a track to begin.</p>
+        <ul id="notes" class="notes"></ul>
+      </div>
+
+      <section class="group export">
+        <h2>Export</h2>
+        <button id="export-3mf" class="btn" type="button" disabled>3MF · multi-colour</button>
+        <p class="hint">One part per filament, already assigned to extruders 1…N in Bambu Studio / OrcaSlicer.</p>
+        <button id="export-stl" class="btn" type="button" disabled>STL · single colour</button>
+        <div id="plan" class="plan" hidden>
+          <p id="plan-line"></p>
+          <p id="plan-hint" class="hint"></p>
+          <button id="minimise-purge" class="btn small" type="button">Minimise purge</button>
+        </div>
+      </section>
+    </aside>
+
+    <main class="stage">
+      <div
+        id="viewport"
+        class="viewport"
+        tabindex="0"
+        role="application"
+        aria-label="3D model preview. Arrow keys pan, Shift + arrow keys orbit."
+      ></div>
+      <div id="empty" class="empty">
+        <div class="contours" data-seed="4.1" aria-hidden="true"></div>
+        <p>
+          <span class="drop-copy">Drop a .gpx file here</span><span class="touch-copy">Open a .gpx file to begin</span
+          ><br />or <button id="sample-2" type="button">load the sample track</button>
+        </p>
+      </div>
+      <div class="cartouche" id="cartouche" hidden>
+        <h2 id="map-title"></h2>
+        <p id="map-coords"></p>
+      </div>
+      <p id="stats" class="stats" hidden></p>
+      <p id="bed-warning" class="bed-warning" role="status" hidden>Model is larger than the bed</p>
+      <button id="reset-view" class="reset" type="button" hidden>Reset view</button>
+    </main>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
