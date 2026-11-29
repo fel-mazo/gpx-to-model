@@ -762,7 +762,7 @@ type Preset = { file: string; params: Partial<Pick<ModelParams, (typeof PRESET_K
 const SAMPLES: Record<string, Preset> = {
   'lac-blanc': { file: 'sample.gpx', params: { reliefMm: 30 } },
   // 69 km: smallest margin (rounded up) whose rectangle covers all of Corsica + ≥10 km of sea.
-  gr20: { file: 'gr20.gpx', params: { shape: 'rectangle', rotationDeg: 0, sizeMm: 200, resolutionMm: 0.4, radiusKm: 69, reliefMm: 18 } },
+  gr20: { file: 'gr20.gpx', params: { shape: 'rectangle', rotationDeg: 0, sizeMm: 200, resolutionMm: 0.4, radiusKm: 69, reliefMm: 10 } },
 };
 
 function applyPreset(overrides: Preset['params']) {

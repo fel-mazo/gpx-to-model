@@ -87,38 +87,43 @@ export async function fetchElevation(
   };
   await Promise.all(Array.from({ length: Math.min(CONCURRENCY, jobs.length) }, worker));
 
-  // Bilinear sample at vertex positions; mercator is separable so x per column, y per row.
+  // Each vertex = mean elevation over its own cell footprint, integrated exactly over the mosaic pixels.
+  // Point sampling + a blur shaved 100–300 m off sharp summits (Corsica: Rotondo came out taller than Cinto).
+  // Mercator is separable, so the footprint is an x span per column and a y span per row.
   const { south, west, north, east } = bbox;
-  const col = (lon: number) => Math.min(W - 1.001, Math.max(0, lonToPx(lon, z) - x0 * TILE - 0.5));
-  const row = (lat: number) => Math.min(H - 1.001, Math.max(0, latToPx(lat, z) - y0 * TILE - 0.5));
-  const fx = Float64Array.from({ length: vx }, (_, i) => col(west + (i / (vx - 1)) * (east - west)));
-  const out = new Float32Array(vx * vy);
-  for (let j = 0; j < vy; j++) {
-    const fy = row(north - (j / (vy - 1)) * (north - south));
-    const y = Math.floor(fy), ty = fy - y;
-    for (let i = 0; i < vx; i++) {
-      const x = Math.floor(fx[i]), tx = fx[i] - x;
-      const a = y * W + x, b = a + W;
-      out[j * vx + i] =
-        (mosaic[a] * (1 - tx) + mosaic[a + 1] * tx) * (1 - ty) + (mosaic[b] * (1 - tx) + mosaic[b + 1] * tx) * ty;
-    }
-  }
-  return blur121(out, vx, vy);
+  const dLon = (east - west) / (vx - 1), dLat = (north - south) / (vy - 1);
+  const xs = Array.from({ length: vx }, (_, i) =>
+    footprint(lonToPx(west + (i - 0.5) * dLon, z) - x0 * TILE, lonToPx(west + (i + 0.5) * dLon, z) - x0 * TILE, W));
+  const ys = Array.from({ length: vy }, (_, j) =>
+    footprint(latToPx(north - (j - 0.5) * dLat, z) - y0 * TILE, latToPx(north - (j + 0.5) * dLat, z) - y0 * TILE, H));
+  return boxSample(mosaic, W, H, xs, ys);
 }
 
-/** One separable [1,2,1]/4 pass, edges clamped. */
-function blur121(src: Float32Array, w: number, h: number): Float32Array {
-  const tmp = new Float32Array(src.length);
-  const dst = new Float32Array(src.length);
-  for (let j = 0; j < h; j++)
-    for (let i = 0; i < w; i++) {
-      const k = j * w + i;
-      tmp[k] = (src[k - (i > 0 ? 1 : 0)] + 2 * src[k] + src[k + (i < w - 1 ? 1 : 0)]) / 4;
-    }
-  for (let j = 0; j < h; j++)
-    for (let i = 0; i < w; i++) {
-      const k = j * w + i;
-      dst[k] = (tmp[k - (j > 0 ? w : 0)] + 2 * tmp[k] + tmp[k + (j < h - 1 ? w : 0)]) / 4;
-    }
-  return dst;
+/** Pixel span [a, b] widened to ≥ 1 px (→ bilinear when the grid is finer than the DEM), kept inside [0, n]. */
+function footprint(a: number, b: number, n: number): [number, number] {
+  const c = (a + b) / 2, h = Math.max(0.5, (b - a) / 2);
+  const lo = Math.max(0, Math.min(n - 1, c - h));
+  return [lo, Math.min(n, Math.max(lo + 1, c + h))];
+}
+
+/** Mean of a piecewise-constant raster (pixel i covers [i, i+1]) over each xs[i] × ys[j] box. */
+export function boxSample(src: Float32Array, W: number, H: number, xs: [number, number][], ys: [number, number][]): Float32Array {
+  const integ = (P: Float64Array, t: number) => {
+    const k = Math.min(Math.floor(t), P.length - 2);
+    return P[k] + (P[k + 1] - P[k]) * (t - k);
+  };
+  const vx = xs.length, vy = ys.length;
+  const buf = new Float64Array(Math.max(W, H) + 1); // prefix sums, buf[0] stays 0
+  const rowMean = new Float64Array(H * vx); // x-mean of every mosaic row, per vertex column
+  const Pw = buf.subarray(0, W + 1), Ph = buf.subarray(0, H + 1);
+  for (let r = 0; r < H; r++) {
+    for (let c = 0; c < W; c++) Pw[c + 1] = Pw[c] + src[r * W + c];
+    for (let i = 0; i < vx; i++) rowMean[r * vx + i] = (integ(Pw, xs[i][1]) - integ(Pw, xs[i][0])) / (xs[i][1] - xs[i][0]);
+  }
+  const out = new Float32Array(vx * vy);
+  for (let i = 0; i < vx; i++) {
+    for (let r = 0; r < H; r++) Ph[r + 1] = Ph[r] + rowMean[r * vx + i];
+    for (let j = 0; j < vy; j++) out[j * vx + i] = (integ(Ph, ys[j][1]) - integ(Ph, ys[j][0])) / (ys[j][1] - ys[j][0]);
+  }
+  return out;
 }

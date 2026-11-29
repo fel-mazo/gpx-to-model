@@ -9,6 +9,7 @@ npx tsx src/selfcheck.ts     # watertightness / export / sea / shape checks
 npx tsx src/shape.check.ts   # shape fitting checks
 npx tsx src/printplan.check.ts  # purge estimate vs measured H2D slice
 npx tsx src/label.check.ts      # plinth label meshes + auto text
+npx tsx src/elevation.check.ts  # DEM box sampling (means, peaks)
 ```
 
 ## Data (free, no API keys)
