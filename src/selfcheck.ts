@@ -1,6 +1,7 @@
 // Run: npx tsx src/selfcheck.ts — synthetic terrain → bodies → 3MF/STL, asserting watertight meshes.
 import { strFromU8, unzipSync } from 'fflate';
 import { export3MF, exportSTL } from './export';
+import { trackDistance } from './gpx';
 import { buildBodies } from './mesh';
 import { buildModelGrid } from './model';
 import { estimatePrint } from './printplan';
@@ -168,9 +169,10 @@ function checkSlabs(grid: ModelGrid, params: ModelParams, bodies: Body[]) {
 }
 
 function run(label: string, grid: ModelGrid, params: ModelParams, mode: 'multi' | 'single') {
-  const bodies = buildBodies(grid, params, mode);
+  const all = buildBodies(grid, params, mode);
+  const bodies = all.filter((b) => b.name !== 'track wall'); // the wall overlaps the tiling bodies: checked alone
   if (mode === 'single') assert.equal(bodies.length, 1);
-  for (const b of bodies) {
+  for (const b of all) {
     const vol = checkBody(b);
     console.log(`${label.padEnd(16)} ${b.name.padEnd(8)} verts=${b.positions.length / 3} tris=${b.indices.length / 3} vol=${vol.toFixed(1)}mm³`);
   }
@@ -178,8 +180,8 @@ function run(label: string, grid: ModelGrid, params: ModelParams, mode: 'multi' 
   if (mode === 'multi' && !slab) checkSkins(bodies);
   if (slab) checkSlabs(grid, params, bodies);
   checkFootprint(grid, bodies, slab ? params.baseMm : undefined);
-  checkExports(bodies);
-  return bodies;
+  checkExports(all);
+  return all;
 }
 
 const { spec, elev, land, path } = synth(60, 40);
@@ -304,6 +306,38 @@ assert(!noForest.classes.includes(T.Forest) && !noForest.classes.includes(T.Path
   assert(hit / n > 0.95, `only ${hit}/${n} land cells in their band`);
   for (let b = 1; b < e.length; b++) assert(e[b] > e[b - 1], `band edges not increasing: ${e}`);
   for (const x of e.slice(1, -1)) assert(x % 50 === 0, `inner band edge ${x} not rounded`);
+}
+
+// Track wall (the synth path runs corner to corner): watertight in every mode and puzzle piece, last body; its top
+// never under half height over the land along the line, ≈ full height on the smooth hill; GPS jitter smoothed out.
+{
+  const { bbox, nx, ny, cellMm } = spec, vx = nx + 1, c = 20 * vx + 30; // (30, 20) lies on the line
+  const line = (n: number, jitter: number) =>
+    Array.from({ length: n + 1 }, (_, k) => ({ lat: bbox.north - ((bbox.north - bbox.south) * k) / n, lon: bbox.west + ((bbox.east - bbox.west) * k) / n + jitter * (k % 2 ? 1 : -1) }));
+  const dist = trackDistance(line(1, 0), bbox, nx, ny, cellMm, 0.8, 0.8);
+  assert(dist[c] < 1e-6 && dist[0] < 1e-6 && dist[nx] === Math.fround(0.8 + 2 * cellMm), 'track distance field');
+  const jag = trackDistance(line(240, ((bbox.east - bbox.west) / nx) * 0.3), bbox, nx, ny, cellMm, 0.8, 0.8); // ±0.12 mm zigzag every 0.1 mm
+  assert(jag[c] < 0.03, `jitter not smoothed: ${jag[c]} mm off the line`);
+  const withTrack = (g: ModelGrid) => ({ ...g, trackDist: dist });
+  const pz = { ...DEFAULT_PARAMS, puzzlePieces: 4 }, walls = buildBodies(withTrack(buildModelGrid(spec, elev, land, path, pz)), pz, 'multi').filter((b) => b.name === 'track wall');
+  assert(walls.length > 1 && walls.every((b) => checkBody(b) > 0), 'puzzle: one closed wall per piece the track crosses');
+  for (const P of [params, { ...DEFAULT_PARAMS, snowlineM: 2500 }]) {
+    const g = withTrack(buildModelGrid(spec, elev, land, path, P));
+    for (const mode of ['multi', 'single'] as const) {
+      const bodies = run(`wall/${P.colorBy}/${mode}`, g, P, mode);
+      const wall = bodies.at(-1)!, q = wall.positions, top = new Map<string, number>();
+      assert(wall.name === 'track wall' && wall.extruder === P.filaments.classSlot[T.Path] + 1, 'wall body last, track slot');
+      for (let k = 0; k < q.length; k += 3) {
+        const key = Math.round(q[k] / cellMm) + ',' + Math.round(ny - q[k + 1] / cellMm);
+        if (Math.abs(q[k] / cellMm - Math.round(q[k] / cellMm)) < 1e-4) top.set(key, Math.max(top.get(key) ?? -Infinity, q[k + 2]));
+      }
+      for (let jj = 0; jj <= ny; jj += 2) {
+        const v = jj * vx + 1.5 * jj, t = top.get(1.5 * jj + ',' + jj)!;
+        assert(t >= g.z[v] + P.pathRaiseMm / 2 - 1e-3, `wall top ${t - g.z[v]} mm over the land at (${1.5 * jj}, ${jj})`);
+      }
+      assert(Math.abs(top.get('30,20')! - g.z[c] - P.pathRaiseMm) < 0.15, `wall top ${top.get('30,20')! - g.z[c]} mm over the hill`);
+    }
+  }
 }
 
 // Stream vs lake, auto relief and band edges on a 1000→1800 m ramp.

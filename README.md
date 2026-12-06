@@ -39,7 +39,7 @@ npx tsx src/elevation.check.ts  # DEM box sampling (means, peaks)
 
 ## Exports
 - **3MF, multi-colour**: one object made of named parts. A charcoal core plus plinth sits under a thin coloured skin per terrain class (ground, forest, water, rock, snow, urban, track). Bambu Studio and OrcaSlicer load the parts already assigned to filaments 1…N; in PrusaSlicer, assign them per part yourself. With fewer filaments, untick classes to merge them into ground.
-- **STL, single colour**: one watertight body. Terrain classes are told apart by surface texture: forest stipple, recessed rippled water, rough rock, hatched urban. The track is a raised ridge.
+- **STL, single colour**: one watertight terrain body plus the track wall, a second closed shell sunk into it (slicers merge them). Terrain classes are told apart by surface texture: forest stipple, recessed rippled water, rough rock, hatched urban.
 
 ## Layout
 `src/gpx.ts` parse · `src/elevation.ts` DEM tiles · `src/landcover.ts` OSM + rasterising · `src/model.ts` heights + classes · `src/mesh.ts` watertight bodies · `src/puzzle.ts` jigsaw cuts · `src/export.ts` 3MF/STL · `src/viewer.ts` three.js preview · `src/main.ts` UI

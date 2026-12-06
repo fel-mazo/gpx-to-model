@@ -157,7 +157,7 @@ export interface ModelParams {
   /** Multi-body mode: thickness of the coloured class skin over the charcoal core (default 1; thinner skins print faster). */
   skinMm: number;
   pathWidthMm: number; // default 1.6
-  pathRaiseMm: number; // track ridge height above terrain (default 0.8)
+  pathRaiseMm: number; // track wall height above terrain (default 0.8)
   textures: boolean; // per-class surface relief (default true)
   snowlineM: number; // above this elevation non-steep cells become Snow (default 3000)
   rockSlopeDeg: number; // steeper than this → Rock unless Water/Urban (default 40)
@@ -242,6 +242,8 @@ export interface ModelGrid {
   bandEdgesM: number[];
   /** Model z (mm) of each band edge, same mapping as `z` (elevation mode); [] otherwise. */
   bandEdgesZ: number[];
+  /** (nx+1)*(ny+1) vertex distance (mm) to the smoothed track line, capped; mesh.ts builds the track wall from it. */
+  trackDist?: Float32Array;
 }
 
 /** A closed, watertight triangle mesh in model mm, CCW outward winding. */

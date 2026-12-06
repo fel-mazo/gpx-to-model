@@ -23,14 +23,11 @@ function valueNoise(x: number, y: number, s: number): number {
 
 const TAU = 2 * Math.PI;
 
-/** Per-class surface offset (mm) at model position (x, y). */
+/** Per-class surface offset (mm) at model position (x, y). Track cells stay flat: the wall body sits on them. */
 function offsetFn(params: ModelParams): OffsetFn {
-  const raise = params.pathRaiseMm;
-  if (!params.textures) return (c) => (c === T.Path ? raise : c === T.Water || c === T.Sea ? -0.3 : 0);
+  if (!params.textures) return (c) => (c === T.Water || c === T.Sea ? -0.3 : 0);
   return (c, x, y) => {
     switch (c) {
-      case T.Path:
-        return raise;
       case T.Water: // gently wavy parallel ripples, period 1.6mm
         return -0.5 + 0.12 * Math.sin((y + 0.3 * Math.sin(x * 0.7)) * (TAU / 1.6));
       case T.Sea: {
@@ -74,8 +71,58 @@ export function buildBodies(grid: ModelGrid, params: ModelParams, mode: 'multi' 
 function pieceBodies(grid: ModelGrid, params: ModelParams, mode: 'multi' | 'single'): Body[] {
   const off = offsetFn(params);
   const cut = cutGrid(grid);
-  if (mode === 'single') return [singleBody(grid, cut, params, off)];
-  return params.colorBy === 'elevation' && grid.bandEdgesZ.length > 1 ? slabBodies(grid, cut, params, off) : multiBodies(grid, cut, params, off);
+  const bodies =
+    mode === 'single' ? [singleBody(grid, cut, params, off)]
+    : params.colorBy === 'elevation' && grid.bandEdgesZ.length > 1 ? slabBodies(grid, cut, params, off)
+    : multiBodies(grid, cut, params, off);
+  const wall = wallBody(grid, params);
+  return wall ? [...bodies, wall] : bodies; // last: slicers give overlapping parts to the later one
+}
+
+/** Box blur over ±b in x then y, run twice (≈ Gaussian), of a w×h field; edges average what they have. */
+function blur(src: Float32Array, w: number, h: number, b: number): Float32Array {
+  let a = src;
+  for (let pass = 0; pass < 4; pass++) {
+    const out = new Float32Array(a.length), along = pass % 2 === 0, n = along ? w : h, m = along ? h : w;
+    for (let line = 0; line < m; line++) {
+      const at = (q: number) => (along ? line * w + q : q * w + line);
+      let s = 0, c = 0;
+      for (let q = 0; q < Math.min(b, n); q++) (s += a[at(q)]), c++;
+      for (let q = 0; q < n; q++) {
+        if (q + b < n) (s += a[at(q + b)]), c++;
+        if (q - b - 1 >= 0) (s -= a[at(q - b - 1)]), c--;
+        out[at(q)] = s / c;
+      }
+    }
+    a = out;
+  }
+  return a;
+}
+
+/**
+ * The track as its own solid, so its edge is smooth instead of following the cell staircase: outline = marching
+ * squares on pathWidthMm/2 − distance to the smoothed track (clipped to the footprint field), from skinMm under the
+ * terrain to pathRaiseMm over the blurred terrain, so its top rolls with the land without copying every bump. It
+ * overlaps the terrain skins below.
+ */
+function wallBody(grid: ModelGrid, params: ModelParams): Body | null {
+  const d = grid.trackDist, r = params.pathWidthMm / 2;
+  if (!d || params.pathRaiseMm <= 0 || params.enabled[T.Path] === false) return null;
+  const f = new Float32Array(d.length);
+  for (let k = 0; k < d.length; k++) f[k] = Math.min(r - d[k], grid.mask ? grid.mask[k] : Infinity) || -1e-6; // never 0
+  if (!f.some((v) => v > 0)) return null;
+  const cut = maskCut(grid, f);
+  // same field → same points: the second cut interpolates the blurred terrain instead
+  const zb = maskCut({ ...grid, z: blur(grid.z, grid.nx + 1, grid.ny + 1, Math.max(1, Math.round(r / grid.cellMm))) }, f).zs;
+  const h = params.pathRaiseMm, k = h / 2;
+  const lo = new Float32Array(cut.nPts), hi = new Float32Array(cut.nPts);
+  for (let p = 0; p < cut.nPts; p++) {
+    const zs = cut.zs[p], a = zb[p] + h, b = zs + h / 2;
+    lo[p] = Math.max(Math.min(zs, zb[p]) - params.skinMm, params.baseMm);
+    hi[p] = Math.max((a + b + Math.hypot(a - b, k)) / 2, lo[p] + 0.4); // smooth max: draped over the blurred land, never sunk below half height
+  }
+  const slot = params.filaments.classSlot[T.Path];
+  return { ...solidBody(grid, cut, hi, 'track wall', params.filaments.colors[slot], lo), extruder: slot + 1 };
 }
 
 // ---------- footprint clipping ----------
@@ -704,8 +751,7 @@ function bodyName(grid: ModelGrid, params: ModelParams, slot: number, classes: S
 }
 
 // Within a body (single terrain, or one filament's skin) each point takes the offset of the
-// highest-priority body cell containing it (Path > Water > Sea > Urban > Rock > Forest > Snow > Ground),
-// so the path ridge gets one-cell shoulders.
+// highest-priority body cell containing it (Path > Water > Sea > Urban > Rock > Forest > Snow > Ground).
 const PRIORITY = [0, 2, 6, 3, 1, 4, 7, 5]; // indexed by ClassId
 
 function bestClass(grid: ModelGrid, cut: Cut, inBody: (k: number) => boolean): Int8Array {
@@ -732,14 +778,14 @@ function singleBody(grid: ModelGrid, cut: Cut, params: ModelParams, off: OffsetF
   return { ...solidBody(grid, cut, h, 'terrain', params.filaments.colors[slot]), extruder: slot + 1 };
 }
 
-/** Closed solid from z=0 up to per-point heights h over the shape: top, perimeter walls, bottom fan. */
-function solidBody(grid: ModelGrid, cut: Cut, h: Float32Array, name: string, color: string): Body {
+/** Closed solid from z=0 (or per-point lo, on a mask cut) up to per-point heights h over the shape: top, perimeter walls, bottom. */
+function solidBody(grid: ModelGrid, cut: Cut, h: Float32Array, name: string, color: string, lo?: Float32Array): Body {
   const { nx, ny } = grid;
   const { px, py } = cut;
   const m = new Mesh();
   const top = new Int32Array(cut.nPts).fill(-1), bot = new Int32Array(cut.nPts).fill(-1);
   const T = (p: number) => (top[p] >= 0 ? top[p] : (top[p] = m.vert(px[p], py[p], h[p])));
-  const B = (p: number) => (bot[p] >= 0 ? bot[p] : (bot[p] = m.vert(px[p], py[p], 0)));
+  const B = (p: number) => (bot[p] >= 0 ? bot[p] : (bot[p] = m.vert(px[p], py[p], lo ? lo[p] : 0)));
   const ctr = cut.convex ? m.vert(cut.cx, cut.cy, 0) : -1;
   const keptAt = (i: number, j: number) => i >= 0 && j >= 0 && i < nx && j < ny && cut.kept[j * nx + i] > 0;
   if (!cut.convex) cellFaces(grid, cut, m, B, false);

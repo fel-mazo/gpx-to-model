@@ -16,7 +16,7 @@ import {
   type ModelGrid,
   type ModelParams,
 } from './types';
-import { parseGpx, trackBBox } from './gpx';
+import { parseGpx, trackBBox, trackDistance } from './gpx';
 import { fetchElevation } from './elevation';
 import { fetchLandcover, rasterizePath } from './landcover';
 import { buildModelGrid } from './model';
@@ -83,8 +83,8 @@ const FIELDS: [NumKey, string, string, number, number, number, string, string][]
   ['baseMm', 'Plinth', 'mm', 0.5, 0.5, 30, 'relief', 'Solid base under the terrain; carries the label'],
   ['minTerrainMm', 'Min. terrain', 'mm', 0.2, 0, 20, 'relief', 'Terrain thickness above the plinth at the lowest point'],
   ['skinMm', 'Colour skin', 'mm', 0.2, 0.4, 20, 'relief', 'Thickness of the coloured layer over the charcoal core'],
-  ['pathWidthMm', 'Width', 'mm', 0.2, 0.4, 8, 'path', 'Width of the track ridge'],
-  ['pathRaiseMm', 'Raise', 'mm', 0.1, 0, 5, 'path', 'Height of the track ridge above the terrain'],
+  ['pathWidthMm', 'Width', 'mm', 0.2, 0.4, 8, 'path', 'Width of the track wall'],
+  ['pathRaiseMm', 'Height', 'mm', 0.1, 0, 5, 'path', 'Height of the track wall above the terrain'],
   ['puzzlePieces', 'Pieces', 'pcs', 1, 0, 100, 'puzzle', 'Cut the print into about this many interlocking jigsaw pieces; 0 = one solid print'],
   ['puzzleGapMm', 'Gap', 'mm', 0.05, 0.1, 1, 'puzzle', 'Clearance between neighbouring pieces: larger fits looser'],
   ['snowlineM', 'Snowline', 'm', 100, 0, 9000, 'terrain', 'Ground above this altitude becomes snow'],
@@ -609,8 +609,11 @@ async function rebuild(id: number, points: LatLon[]) {
   setStatus('Shaping terrain…');
   await tick();
   if (id !== run) return;
-  const path = rasterizePath(points, spec.bbox, spec.nx, spec.ny, params.pathWidthMm / spec.cellMm);
-  grid = buildModelGrid(spec, elev, land, path, params);
+  // track cells only where the whole cell sits under the wall: the wall body, not the cell staircase, draws the edge
+  const path = rasterizePath(points, spec.bbox, spec.nx, spec.ny, params.pathWidthMm / spec.cellMm - Math.SQRT2);
+  const r = params.pathWidthMm / 2;
+  const trackDist = trackDistance(points, spec.bbox, spec.nx, spec.ny, spec.cellMm, r, Math.max(r, spec.cellMm));
+  grid = { ...buildModelGrid(spec, elev, land, path, params), trackDist };
   setStatus('Building meshes…');
   await tick();
   if (id !== run) return;
@@ -963,7 +966,7 @@ async function exportAs(kind: '3mf' | 'stl') {
 $('export-3mf').addEventListener('click', () => exportAs('3mf'));
 $('export-stl').addEventListener('click', () => exportAs('stl'));
 
-// Name each panel section's controls after its heading, so "Width" is announced as part of "Track ridge".
+// Name each panel section's controls after its heading, so "Width" is announced as part of "Track wall".
 document.querySelectorAll<HTMLElement>('.panel .group').forEach((sec, i) => {
   const h = sec.querySelector('h2')!;
   h.id ||= `group-${i}`;
