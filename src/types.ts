@@ -138,6 +138,10 @@ export interface ModelParams {
   /** Derive the exaggeration so the land relief (lowest to highest land) is reliefMm tall (default true). */
   autoRelief: boolean;
   reliefMm: number; // target relief height in mm when autoRelief (default 25); effective exaggeration clamped to 0.25..20
+  /** Relief curve knee in metres above the lowest point: exaggeration there is halved, and keeps fading as 1/(1 + h/softenM). 0 = linear. */
+  softenM: number;
+  /** Minimum RMS depth (mm) for each terrain detail band 0.8–1.5 / 1.5–3 / 3–6 mm wide on land; shallower bands are lifted (≤ ×3). 0 = no boost. */
+  detailMm: number;
   colorBy: ColorBy; // default 'elevation'
   bandCount: number; // elevation bands 2..6 (default 3)
   /** Raised label on the south-facing plinth wall, in the plinth filament (default true). */
@@ -167,6 +171,8 @@ export const DEFAULT_PARAMS: ModelParams = {
   exaggeration: 1.5,
   autoRelief: true,
   reliefMm: 25,
+  softenM: 1500,
+  detailMm: 0.6,
   colorBy: 'elevation',
   bandCount: 3,
   label: true,
@@ -213,8 +219,12 @@ export interface ModelGrid {
   outline: Float64Array;
   /** nx*ny filament slot per cell (from colorBy + params.filaments); mesh groups skin bodies by this. */
   slots: Uint8Array;
-  /** Exaggeration actually used (autoRelief or params.exaggeration). */
+  /** Exaggeration actually used (autoRelief or params.exaggeration), at the lowest point. */
   exaggeration: number;
+  /** Exaggeration left at the highest land point after the relief curve (= exaggeration when linear). */
+  peakExaggeration: number;
+  /** Largest multiplier a detail band got to reach params.detailMm (1 = none). */
+  detailGain: number;
   /** colorBy 'elevation': band edges in metres, length bandCount+1 (low to high); [] otherwise. */
   bandEdgesM: number[];
   /** Model z (mm) of each band edge, same mapping as `z` (elevation mode); [] otherwise. */

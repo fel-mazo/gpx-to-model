@@ -26,6 +26,7 @@ npx tsx src/elevation.check.ts  # DEM box sampling (means, peaks)
 ## Look & print time
 - **Colour by elevation** (default): hypsometric bands cut as horizontal slabs, so colour boundaries are true contour lines on layer lines and each layer prints one band colour. Land cover (forest, rock, streams, snow…) shows as surface texture; only lakes ≥ 3 mm across and the sea print blue. "Colour by land cover" is still available.
 - **Auto relief**: set the relief height in mm; the exaggeration follows (0.25–20×).
+- **Relief shaping for print**: the terrain is split by width on the model: broad shape (> 6 mm), three detail bands (0.8–1.5, 1.5–3, 3–6 mm) and the rest (< 0.8 mm, about 2 nozzle widths, too fine to print as shape: never boosted). The broad shape goes through `h0·ln(1 + h/h0)` (*Soften above*, default 1500 m: exaggeration halves h0 above the lowest point). Each detail band shallower than *Detail depth* (RMS on land, default 0.6 mm = 3 layers at 0.2 mm) is lifted toward it, at most ×3 so missing DEM detail isn't invented. The sea and lakes are levelled flat again afterwards. *Soften above* 0 and *Detail depth* 0 give plain linear scaling.
 - **Plinth label**: raised text on the south wall, in the plinth filament (bends around circles). Auto text: name · distance · D+.
 - Measured on the H2D (Bambu Studio CLI, 0.20 mm PLA): Lac Blanc, 5 colours by elevation: 5.7 h, 16 g waste, 19 swaps. Land cover with 4 filaments: 11.8 h, 101 g, 245 swaps. 2 filaments: 5.6 h. GR20 by elevation: 4.6 h, 10 g waste, 3 swaps.
 

@@ -180,8 +180,8 @@ function run(label: string, grid: ModelGrid, params: ModelParams, mode: 'multi' 
 }
 
 const { spec, elev, land, path } = synth(60, 40);
-// Land-cover colouring with a fixed exaggeration: the legacy checks below rely on both.
-const params: ModelParams = { ...DEFAULT_PARAMS, colorBy: 'landcover', autoRelief: false, snowlineM: 2500, filaments: defaultFilaments(4) };
+// Land-cover colouring with a fixed, linear exaggeration: the legacy checks below rely on both.
+const params: ModelParams = { ...DEFAULT_PARAMS, colorBy: 'landcover', autoRelief: false, softenM: 0, detailMm: 0, snowlineM: 2500, filaments: defaultFilaments(4) };
 const grid = buildModelGrid(spec, elev, land, path, params);
 const present = new Set(grid.classes);
 for (const c of [T.Ground, T.Forest, T.Water, T.Rock, T.Snow, T.Urban, T.Path, T.Sea]) assert(present.has(c), `class ${c} missing`);
@@ -252,7 +252,8 @@ assert(!noForest.classes.includes(T.Forest) && !noForest.classes.includes(T.Path
   const z0 = params.baseMm + params.minTerrainMm, s = (1 / 100) * params.exaggeration;
   assert.equal(g.classes[0], T.Sea);
   assert(Math.abs(g.z[0] - z0) < 1e-5, `sea z ${g.z[0]} != ${z0}`);
-  assert(Math.abs(g.z[10] - (z0 + 10 * s)) < 1e-5, `coast z ${g.z[10]} not ≈ base+minTerrain`);
+  assert(Math.abs(g.z[10] - z0) < 1e-5, `shore z ${g.z[10]} not at sea level`); // the sea is flat up to its shore
+  assert(Math.abs(g.z[11] - (z0 + 20 * s)) < 1e-5, `coast z ${g.z[11]} not ≈ base+minTerrain`);
 }
 
 // Sea vs polder (QA-02): polder −5 m | dike +3 m | 0 m fringe | sea −30 m, left to right.
@@ -273,7 +274,7 @@ assert(!noForest.classes.includes(T.Forest) && !noForest.classes.includes(T.Path
   const fil = defaultFilaments(9); // ground and forest on their own slots, so pinches occur
   const classes = new Uint8Array(30).map((_, k) => ((k % 6) + Math.floor(k / 6)) % 2);
   const slots = classes.map((c) => fil.classSlot[c as ClassId]);
-  const cb: ModelGrid = { nx: 6, ny: 5, cellMm: 0.4, z: new Float32Array(42).fill(8), classes, slots, exaggeration: 1, bandEdgesM: [], bandEdgesZ: [], outline: Float64Array.of(0, 0, 2.4, 0, 2.4, 2, 0, 2) };
+  const cb: ModelGrid = { nx: 6, ny: 5, cellMm: 0.4, z: new Float32Array(42).fill(8), classes, slots, exaggeration: 1, peakExaggeration: 1, detailGain: 1, bandEdgesM: [], bandEdgesZ: [], outline: Float64Array.of(0, 0, 2.4, 0, 2.4, 2, 0, 2) };
   run('checkerboard', cb, { ...params, filaments: fil }, 'multi');
 }
 
@@ -329,11 +330,43 @@ assert(!noForest.classes.includes(T.Forest) && !noForest.classes.includes(T.Path
   assert(lake >= 80 && pond >= 4, `lake ${lake} / pond ${pond} cells`);
   const zr = Math.max(...g.z) - Math.min(...g.z);
   assert(Math.abs(zr - E.reliefMm) <= 0.05, `auto relief ${zr} mm, want ${E.reliefMm}`);
+  // relief curve: the even ramp rises steeper at the bottom than at the top, by 1 + 800/softenM; 0 = linear
+  const rise = (gg: typeof g, i: number) => gg.z[i + 1] - gg.z[i]; // row 0, outside lake and pond
+  const cv = buildModelGrid(rs, ramp, rl, new Uint8Array(nx * ny), { ...E, detailMm: 0 });
+  assert(Math.abs(rise(cv, 0) / rise(cv, nx - 1) - (1 + 800 / E.softenM)) < 0.05, 'relief curve slope ratio');
+  const lin = buildModelGrid(rs, ramp, rl, new Uint8Array(nx * ny), { ...E, softenM: 0, detailMm: 0 });
+  assert(Math.abs(rise(lin, 0) - rise(lin, nx - 1)) < 1e-4 && lin.peakExaggeration === lin.exaggeration, 'softenM 0 not linear');
   assert.equal(g.bandEdgesM.join(), '1000,1250,1550,1800');
   run('ramp/elev', g, E, 'multi');
   const flatish = buildModelGrid(rs, ramp.map((_, k) => 1000 + 0.001 * (k % vx)), rl, new Uint8Array(nx * ny), E);
   assert.equal(flatish.exaggeration, 20);
   assert.equal(buildModelGrid(rs, ramp.map(() => 500), rl, new Uint8Array(nx * ny), E).exaggeration, E.exaggeration);
+}
+
+// Detail depth: on a ramp with shallow (~0.2 mm RMS) 4 mm ridges and 1.2 mm ripples, the ridges (printable detail) get
+// lifted toward detailMm, more for a deeper target, while the ripples (finer than ~2 nozzle widths) are not.
+{
+  const nx = 120, ny = 40, vx = nx + 1, cellMm = 0.4;
+  const e = new Float32Array(vx * (ny + 1)).map((_, k) => {
+    const i = k % vx;
+    return 1000 + 3 * i + 12 * Math.sin((2 * Math.PI * i) / 10) + 3 * Math.sin((2 * Math.PI * i) / 3);
+  });
+  const ds: GridSpec = { ...spec, nx, ny, widthM: nx * 30, heightM: ny * 30, cellMm, outline: [0, 0, 1, 0, 1, 1, 0, 1] };
+  const none = new Uint8Array(nx * ny);
+  const amp = (g: ModelGrid, period: number) => { // amplitude of one sinusoid in row 20, from first differences over 60 cells
+    let re = 0, im = 0;
+    for (let i = 30; i < 90; i++) {
+      const d = g.z[20 * vx + i + 1] - g.z[20 * vx + i], w = (2 * Math.PI * i) / period;
+      (re += d * Math.cos(w)), (im += d * Math.sin(w));
+    }
+    return Math.hypot(re, im) / 30 / (2 * Math.sin(Math.PI / period));
+  };
+  const flat = buildModelGrid(ds, e, none, none, { ...DEFAULT_PARAMS, detailMm: 0 });
+  const deep = buildModelGrid(ds, e, none, none, DEFAULT_PARAMS);
+  const less = buildModelGrid(ds, e, none, none, { ...DEFAULT_PARAMS, detailMm: 0.3 });
+  const r0 = amp(flat, 10), r1 = amp(less, 10), r2 = amp(deep, 10);
+  assert(flat.detailGain === 1 && r1 > 1.3 * r0 && r2 > 1.1 * r1, `ridge depth ${r0} → ${r1} → ${r2} mm`);
+  assert(Math.abs(amp(deep, 3) / amp(flat, 3) - 1) < 0.15, `ripples changed ${amp(flat, 3)} → ${amp(deep, 3)} mm`);
 }
 
 // Timing on a 400×400 circle.

@@ -75,6 +75,8 @@ const FIELDS: [NumKey, string, string, number, number, number, string, string][]
   ['rotationDeg', 'Rotation', '°', 5, 0, 359, 'area', 'Turns the shape around the track'],
   ['reliefMm', 'Relief height', 'mm', 1, 2, 200, 'relief', 'Height from the lowest to the highest point; the exaggeration follows'],
   ['exaggeration', 'Exaggeration', '×', 0.1, 0.25, 20, 'relief', 'Vertical scale relative to the horizontal scale'],
+  ['softenM', 'Soften above', 'm', 100, 0, 9000, 'relief', 'Heights this far above the lowest point are compressed so peaks don’t dominate; 0 = linear'],
+  ['detailMm', 'Detail depth', 'mm', 0.1, 0, 3, 'relief', 'Ridges and valleys shallower than this are lifted toward it (at most ×3); 0 = off'],
   ['baseMm', 'Plinth', 'mm', 0.5, 0.5, 30, 'relief', 'Solid base under the terrain; carries the label'],
   ['minTerrainMm', 'Min. terrain', 'mm', 0.2, 0, 20, 'relief', 'Terrain thickness above the plinth at the lowest point'],
   ['skinMm', 'Colour skin', 'mm', 0.2, 0.4, 20, 'relief', 'Thickness of the coloured layer over the charcoal core'],
@@ -196,7 +198,9 @@ function setAutoRelief(on: boolean) {
 function syncRelief() {
   reliefField.hidden = !params.autoRelief;
   exagField.hidden = params.autoRelief;
-  $('exag-readout').textContent = params.autoRelief && grid ? `≈ ×${grid.exaggeration.toFixed(1)} exaggeration` : '';
+  const top = grid && grid.peakExaggeration < grid.exaggeration - 0.05 ? ` → ×${grid.peakExaggeration.toFixed(1)} peaks` : '';
+  const det = grid && grid.detailGain > 1.05 ? ` · detail ×${grid.detailGain.toFixed(1)}` : '';
+  $('exag-readout').textContent = grid ? `${params.autoRelief ? '≈ ' : ''}×${grid.exaggeration.toFixed(1)}${top || ' exaggeration'}${det}` : '';
 }
 syncRelief();
 

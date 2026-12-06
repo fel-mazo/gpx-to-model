@@ -34,8 +34,8 @@ for (let j = 0; j < ny; j++)
   }
 
 const plan = (n: number, nozzles: 1 | 2) => {
-  // conditions as measured: land-cover colouring, fixed 1.5× exaggeration, 3 mm plinth, 1.6 mm skin
-  const params = { ...DEFAULT_PARAMS, colorBy: 'landcover' as const, autoRelief: false, baseMm: 3, skinMm: 1.6, filaments: defaultFilaments(n) };
+  // conditions as measured: land-cover colouring, fixed linear 1.5× exaggeration, 3 mm plinth, 1.6 mm skin
+  const params = { ...DEFAULT_PARAMS, colorBy: 'landcover' as const, autoRelief: false, softenM: 0, detailMm: 0, baseMm: 3, skinMm: 1.6, filaments: defaultFilaments(n) };
   const g = buildModelGrid(spec, elev, land, path, params);
   return estimatePrint(buildBodies(g, params, 'multi'), 0.2, nozzles);
 };

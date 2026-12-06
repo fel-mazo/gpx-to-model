@@ -1,5 +1,34 @@
 import { CLASS_COUNT, TerrainClass as T, type ClassId, type GridSpec, type ModelGrid, type ModelParams } from './types';
 
+const DETAIL_SCALES_MM = [0.8, 1.5, 3, 6]; // band edges (blur σ on the model): below 0.8 mm (~2 nozzle widths) can't print as shape
+const MAX_BAND_GAIN = 3; // more would amplify DEM interpolation artefacts rather than real terrain
+const LAKE_SPAN_M = 10; // a land-cover water patch spanning less than this in raw elevation is a lake, levelled flat
+
+/**
+ * ≈ Gaussian blur of a w×h grid (3 box passes per axis); sigma in cells. Edges are padded by odd reflection
+ * (2·edge − mirror), so a uniform slope runs to the border unchanged instead of bending.
+ */
+function blur(src: Float32Array, w: number, h: number, sigma: number): Float32Array {
+  const r = Math.max(1, Math.round((Math.sqrt(4 * sigma * sigma + 1) - 1) / 2));
+  let a = Float32Array.from(src), b = new Float32Array(src.length);
+  const pre = new Float64Array(Math.max(w, h) + 2 * r + 1);
+  for (let pass = 0; pass < 6; pass++) {
+    const horiz = pass % 2 === 0, len = horiz ? w : h, lines = horiz ? h : w, stride = horiz ? 1 : w;
+    for (let l = 0; l < lines; l++) {
+      const o = horiz ? l * w : l, at = (i: number) => a[o + i * stride];
+      const first = at(0), last = at(len - 1);
+      for (let t = 0; t < len + 2 * r; t++) {
+        const i = t - r;
+        const v = i < 0 ? 2 * first - at(Math.min(-i, len - 1)) : i >= len ? 2 * last - at(Math.max(2 * len - 2 - i, 0)) : at(i);
+        pre[t + 1] = pre[t] + v;
+      }
+      for (let i = 0; i < len; i++) b[o + i * stride] = (pre[i + 2 * r + 1] - pre[i]) / (2 * r + 1);
+    }
+    [a, b] = [b, a];
+  }
+  return a;
+}
+
 /** Vertex heights (mm) + final per-cell classes from raw elevation, OSM land classes and the path mask. */
 export function buildModelGrid(
   spec: GridSpec,
@@ -54,13 +83,99 @@ export function buildModelGrid(
   }
   if (landMin > landMax) (landMin = minE), (landMax = maxE); // no land at all
 
-  // Auto relief: exaggeration that makes the land relief reliefMm tall.
+  // Relief shaping for the print, in metres before scaling. The terrain is split by width on the model into the broad
+  // shape (> 6 mm), three detail bands (0.8–1.5, 1.5–3, 3–6 mm: gullies, ridges, valleys) and the fine rest
+  // (< 0.8 mm, about two nozzle widths: can't print as shape, never boosted). The broad shape goes through the curve
+  // h0·ln(1 + h/h0) (full exaggeration at the lowest point, fading as 1/(1 + h/h0) upward). Each detail band that
+  // would print shallower than detailMm RMS is lifted toward it (at most ×MAX_BAND_GAIN, so missing DEM detail is
+  // not invented), so small features span enough layers to read; bands already deep enough are left alone.
+  const h0 = params.softenM;
+  const curve = (e: number) => (h0 > 0 && e > minE ? h0 * Math.log1p((e - minE) / h0) : e - minE); // linear below minE (blur overshoot)
   const s = cellMm / dx; // horizontal model mm per ground metre
-  const autoEx = params.reliefMm / ((landMax - landMin) * s);
-  const exaggeration = params.autoRelief && landMax > landMin ? Math.min(20, Math.max(0.25, autoEx)) : params.exaggeration;
+  const landV = new Uint8Array(nv);
+  for (let k = 0; k < n; k++) {
+    if (sea[k]) continue;
+    const v = Math.floor(k / nx) * vx + (k % nx);
+    landV[v] = landV[v + 1] = landV[v + vx] = landV[v + vx + 1] = 1;
+  }
+  let shaped: Float32Array, detailGain = 1;
+  if (params.detailMm > 0) {
+    const levels = DETAIL_SCALES_MM.map((q) => blur(elev, vx, ny + 1, q / cellMm)); // finest → broadest
+    const nb = levels.length - 1;
+    const broad = levels[nb], rest = new Float32Array(nv); // curved broad shape + fine rest
+    for (let k = 0; k < nv; k++) rest[k] = curve(broad[k]) + elev[k] - levels[0][k];
+    const bands = Array.from({ length: nb }, (_, b) => Float32Array.from(levels[b], (x, k) => x - levels[b + 1][k]));
+    const rms = bands.map((d) => {
+      let q = 0, c = 0;
+      for (let k = 0; k < nv; k++) if (landV[k]) (q += d[k] * d[k]), c++;
+      return Math.sqrt(q / Math.max(1, c));
+    });
+    // mm per shaped metre: fixed when manual; with auto relief it shrinks as the boost widens the land range,
+    // so gains and scale are iterated to a fixed point (monotone, capped: a few rounds settle it)
+    const mmPerM = (g: number[]) => {
+      if (!params.autoRelief) return s * params.exaggeration;
+      let lo = Infinity, hi = -Infinity;
+      for (let k = 0; k < nv; k++) {
+        if (!landV[k]) continue;
+        let v = rest[k];
+        for (let b = 0; b < nb; b++) v += g[b] * bands[b][k];
+        (lo = Math.min(lo, v)), (hi = Math.max(hi, v));
+      }
+      return hi > lo ? s * Math.min(20, Math.max(0.25, params.reliefMm / ((hi - lo) * s))) : s * params.exaggeration;
+    };
+    let gains = bands.map(() => 1);
+    for (let it = 0; it < 6; it++) {
+      const mm = mmPerM(gains);
+      gains = rms.map((r) => (r > 0 ? Math.min(MAX_BAND_GAIN, Math.max(1, params.detailMm / (r * mm))) : 1));
+    }
+    detailGain = Math.max(...gains);
+    shaped = Float32Array.from(rest, (r, k) => bands.reduce((v, d, b) => v + gains[b] * d[k], r));
+  } else shaped = Float32Array.from(elev, curve);
+  // The detail can dip below the sea or tilt a lake: put the sea back at sea level, keep land at or above it
+  // (except dry land that really is below it), and level each lake at its lowest vertex.
+  let hasSea = false;
+  const seaV = new Uint8Array(nv);
+  for (let k = 0; k < n; k++) {
+    if (!sea[k]) continue;
+    hasSea = true;
+    const v = Math.floor(k / nx) * vx + (k % nx);
+    seaV[v] = seaV[v + 1] = seaV[v + vx] = seaV[v + vx + 1] = 1;
+  }
+  const seaLevel = curve(0);
+  if (hasSea) for (let k = 0; k < nv; k++) shaped[k] = seaV[k] ? seaLevel : Math.max(shaped[k], Math.min(seaLevel, curve(elev[k])));
+  {
+    const seen = new Uint8Array(n);
+    const verts: number[] = [];
+    for (let k0 = 0; k0 < n; k0++) {
+      if (land[k0] !== T.Water || sea[k0] || seen[k0]) continue;
+      let lo = Infinity, hi = -Infinity, low = Infinity;
+      verts.length = 0;
+      seen[k0] = 1;
+      sp = 0;
+      stack[sp++] = k0;
+      while (sp > 0) {
+        const k = stack[--sp], i = k % nx, v = (k - i) / nx * vx + i;
+        for (const w of [v, v + 1, v + vx, v + vx + 1]) verts.push(w), (lo = Math.min(lo, elev[w])), (hi = Math.max(hi, elev[w])), (low = Math.min(low, shaped[w]));
+        for (const m of [i > 0 ? k - 1 : -1, i < nx - 1 ? k + 1 : -1, k - nx, k + nx < n ? k + nx : -1])
+          if (m >= 0 && land[m] === T.Water && !sea[m] && !seen[m]) (seen[m] = 1), (stack[sp++] = m);
+      }
+      if (hi - lo <= LAKE_SPAN_M) for (const w of verts) shaped[w] = low; // streams descending the relief keep their slope
+    }
+  }
+  let floor = Infinity, sLandMin = Infinity, sLandMax = -Infinity;
+  for (let k = 0; k < nv; k++) floor = Math.min(floor, shaped[k]);
+  for (let k = 0; k < nv; k++) if (landV[k]) (sLandMin = Math.min(sLandMin, shaped[k])), (sLandMax = Math.max(sLandMax, shaped[k]));
+  if (sLandMin > sLandMax) (sLandMin = floor), (sLandMax = seaLevel); // no land at all
+
+  // Auto relief: exaggeration that makes the land relief reliefMm tall.
+  const autoEx = params.reliefMm / ((sLandMax - sLandMin) * s);
+  const exaggeration = params.autoRelief && sLandMax - sLandMin > 1e-9 && landMax > landMin ? Math.min(20, Math.max(0.25, autoEx)) : params.exaggeration;
+  const peakExaggeration = h0 > 0 ? exaggeration / (1 + (landMax - minE) / h0) : exaggeration;
   const z = new Float32Array(nv);
   const z0 = params.baseMm + params.minTerrainMm;
-  for (let k = 0; k < nv; k++) z[k] = z0 + (elev[k] - minE) * s * exaggeration;
+  for (let k = 0; k < nv; k++) z[k] = z0 + (shaped[k] - floor) * s * exaggeration;
+  // Band planes: the height of ground at that elevation sitting on its own local mean (no detail).
+  const zOf = (e: number) => z0 + (curve(e) - floor) * s * exaggeration;
 
   // Derived classes from real (unexaggerated) slope and elevation.
   const tanRock = Math.tan((params.rockSlopeDeg * Math.PI) / 180);
@@ -111,7 +226,7 @@ export function buildModelGrid(
   const slots = new Uint8Array(n);
   if (params.colorBy !== 'elevation') {
     for (let k = 0; k < n; k++) slots[k] = classSlot[cls[k] as ClassId];
-    return { nx, ny, cellMm, z, classes: cls, outline, slots, exaggeration, bandEdgesM: [], bandEdgesZ: [] };
+    return { nx, ny, cellMm, z, classes: cls, outline, slots, exaggeration, peakExaggeration, detailGain, bandEdgesM: [], bandEdgesZ: [] };
   }
 
   // Hypsometric bands: equal intervals over the land range, inner edges rounded to a nice step.
@@ -173,6 +288,6 @@ export function buildModelGrid(
         ? classSlot[c as ClassId]
         : (bandSlots[Math.min(band[k], bandSlots.length - 1)] ?? classSlot[T.Ground]);
   }
-  const bandEdgesZ = bandEdgesM.map((e) => z0 + (e - minE) * s * exaggeration);
-  return { nx, ny, cellMm, z, classes: cls, outline, slots, exaggeration, bandEdgesM, bandEdgesZ };
+  const bandEdgesZ = bandEdgesM.map(zOf);
+  return { nx, ny, cellMm, z, classes: cls, outline, slots, exaggeration, peakExaggeration, detailGain, bandEdgesM, bandEdgesZ };
 }
