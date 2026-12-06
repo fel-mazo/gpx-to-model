@@ -4,6 +4,7 @@ import { export3MF, exportSTL } from './export';
 import { buildBodies } from './mesh';
 import { buildModelGrid } from './model';
 import { estimatePrint } from './printplan';
+import { puzzleMasks } from './puzzle';
 import { CLASS_NAMES, DEFAULT_PARAMS, defaultFilaments, TerrainClass as T, type Body, type ClassId, type GridSpec, type ModelGrid, type ModelParams } from './types';
 
 // Local assert: node:assert has no types here (no @types/node installed).
@@ -419,6 +420,106 @@ assert(!noForest.classes.includes(T.Forest) && !noForest.classes.includes(T.Path
   const g = buildModelGrid(ls, e, none, none, { ...params, landOnly: true }); // no track: the largest piece
   assert(at(g, 30, 30) > 0 && at(g, 68, 12) < 0, 'no-track land only did not keep the largest piece');
   assert(buildModelGrid(ls, e, none, trk, params).mask === null, 'rectangle without land only got a mask');
+}
+
+// Puzzle: cut from whatever the footprint leaves (rectangle, circle, concave star, a land-only island), about as many
+// pieces as asked, each one connected solid; watertight, never sharing a grid vertex, the gap between them, one 3MF
+// object per piece.
+{
+  const s = synth(120, 80);
+  const star = Array.from({ length: 10 }, (_, q) => {
+    const a = Math.PI / 2 + (q * Math.PI) / 5, r = q % 2 ? 0.45 : 1;
+    return [0.5 + 0.5 * r * Math.cos(a), 0.5 + 0.5 * r * Math.sin(a)];
+  });
+  const lo = [0, 1].map((a) => Math.min(...star.map((p) => p[a]))), hi = [0, 1].map((a) => Math.max(...star.map((p) => p[a])));
+  const starShape = star.flatMap((p) => [0, 1].map((a) => (p[a] - lo[a]) / (hi[a] - lo[a])));
+  // an island (off-centre, a bay cut into it) in open sea, crossed by the track
+  const inx = 200, iny = 150, ivx = inx + 1;
+  const isle = {
+    spec: { ...s.spec, nx: inx, ny: iny, widthM: inx * 100, heightM: iny * 100, outline: [0, 0, 1, 0, 1, 1, 0, 1] },
+    elev: new Float32Array(ivx * (iny + 1)).map((_, k) => {
+      const i = k % ivx, j = (k - i) / ivx;
+      return Math.hypot(i - 130, j - 60) < 18 ? -50 : Math.max(-50, 300 - 6 * Math.hypot(i - 110, j - 80));
+    }),
+    land: new Uint8Array(inx * iny),
+    path: new Uint8Array(inx * iny).map((_, k) => +(Math.floor(k / inx) === 80 && k % inx > 80 && k % inx < 140)),
+  };
+  const cases = [
+    ['puzzle/rect/elev', s, s.spec, { ...DEFAULT_PARAMS, puzzlePieces: 6 }, 0],
+    ['puzzle/rect/lc', s, s.spec, { ...params, puzzlePieces: 6 }, 0],
+    ['puzzle/circle', s, { ...s.spec, outline: SHAPES.circle }, { ...DEFAULT_PARAMS, puzzlePieces: 9 }, 2],
+    ['puzzle/star', s, { ...s.spec, outline: starShape }, { ...DEFAULT_PARAMS, puzzlePieces: 8 }, 2],
+    ['puzzle/island', isle, isle.spec, { ...DEFAULT_PARAMS, landOnly: true, puzzlePieces: 8 }, 2],
+  ] as const;
+  for (const [tag, src, sp, P, slack] of cases) {
+    const g = buildModelGrid(sp, src.elev, src.land, src.path, P);
+    const masks = puzzleMasks(g, P.puzzlePieces, P.puzzleGapMm);
+    assert(Math.abs(masks.length - P.puzzlePieces) <= slack, `${tag}: ${masks.length} pieces for ${P.puzzlePieces}`);
+    const vx = g.nx + 1;
+    masks.forEach((f, k) => {
+      // one 8-connected solid per piece
+      const seen = new Uint8Array(f.length);
+      let parts = 0;
+      const sizes: number[] = [];
+      for (let v0 = 0; v0 < f.length; v0++) {
+        if (f[v0] <= 0 || seen[v0]) continue;
+        parts++;
+        sizes.push(0);
+        const st = [v0];
+        seen[v0] = 1;
+        while (st.length) {
+          const v = st.pop()!, i = v % vx, j = (v - i) / vx;
+          sizes[sizes.length - 1]++;
+          for (let dj = -1; dj <= 1; dj++)
+            for (let di = -1; di <= 1; di++) {
+              const ii = i + di, jj = j + dj, u = jj * vx + ii;
+              if (ii >= 0 && jj >= 0 && ii <= g.nx && jj <= g.ny && f[u] > 0 && !seen[u]) (seen[u] = 1), st.push(u);
+            }
+        }
+      }
+      assert(parts === 1, `${tag}: piece ${k} in ${parts} parts (${sizes})`);
+    });
+    for (let v = 0; v < g.mask!.length; v++) assert(masks.filter((f) => f[v] > 0).length <= (g.mask![v] > 0 ? 1 : 0), `${tag}: vertex ${v} in two pieces or outside`);
+    const full = run(`${tag}/whole`, g, { ...P, puzzlePieces: 0 }, 'multi');
+    for (const mode of ['multi', 'single'] as const) {
+      const bodies = buildBodies(g, P, mode);
+      const pieces = new Set(bodies.map((b) => b.piece));
+      assert.equal(pieces.size, masks.length);
+      let vol = 0;
+      for (const b of bodies) vol += checkBody(b);
+      if (mode === 'multi') {
+        const whole = full.reduce((t, b) => t + checkBody(b), 0);
+        assert(vol < whole && vol > 0.85 * whole, `${tag}: pieces hold ${vol} of ${whole} mm³`);
+        // together the pieces reach the uncut model's outer edges (the cut must not shrink the footprint)
+        const box = (bs: Body[]) => bs.reduce((q, b) => { for (let i = 0; i < b.positions.length; i += 3) (q[0] = Math.min(q[0], b.positions[i])), (q[1] = Math.max(q[1], b.positions[i])), (q[2] = Math.min(q[2], b.positions[i + 1])), (q[3] = Math.max(q[3], b.positions[i + 1])); return q; }, [Infinity, -Infinity, Infinity, -Infinity]);
+        const [bw, bp] = [box(full), box(bodies)];
+        const tol = tag === 'puzzle/star' ? g.cellMm : 0.02; // a star tip beside a cut may lose a sub-nozzle sliver
+        assert(bw.every((x, k) => Math.abs(x - bp[k]) < tol), `${tag}: pieces span ${bp} vs ${bw}`);
+        // nearest vertices of two different pieces' plinths at least ~the gap apart
+        const bases = bodies.filter((b) => b.name === 'base');
+        const cellOf = new Map<string, [number, number, number][]>();
+        bases.forEach((b, k) => {
+          for (let i = 0; i < b.positions.length; i += 3) {
+            const x = b.positions[i], y = b.positions[i + 1], key = `${Math.floor(x)},${Math.floor(y)}`;
+            cellOf.set(key, [...(cellOf.get(key) ?? []), [x, y, k]]);
+          }
+        });
+        let gap = Infinity;
+        for (const [key, pts] of cellOf) {
+          const [cx, cy] = key.split(',').map(Number);
+          for (const [x, y, k] of pts)
+            for (let dx = -1; dx <= 1; dx++)
+              for (let dy = -1; dy <= 1; dy++)
+                for (const [x2, y2, k2] of cellOf.get(`${cx + dx},${cy + dy}`) ?? []) if (k2 !== k) gap = Math.min(gap, Math.hypot(x - x2, y - y2));
+        }
+        assert(gap > 0.8 * P.puzzleGapMm, `${tag}: pieces only ${gap} mm apart`);
+        console.log(`${tag.padEnd(16)} ${pieces.size} pieces, ${(vol / whole * 100).toFixed(1)}% of the volume, min gap ${gap.toFixed(3)} mm`);
+      }
+      const xml = strFromU8(unzipSync(export3MF(bodies, 'puzzle'))['3D/3dmodel.model']);
+      assert.equal(xml.split('<object ').length - 1, bodies.length + pieces.size);
+      assert.equal(xml.split('<item ').length - 1, pieces.size);
+    }
+  }
 }
 
 // Timing on a 400×400 circle.

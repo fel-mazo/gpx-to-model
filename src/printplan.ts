@@ -38,12 +38,12 @@ export function estimatePrint(bodies: Body[], layerMm = 0.2, nozzles: 1 | 2 = 2,
 
   // per slot: area(k) = c0[k] + c1[k]·k, accumulated as range adds; and the names of its parts
   const acc = new Map<number, { c0: Float64Array; c1: Float64Array }>();
-  const names = new Map<number, string[]>();
+  const names = new Map<number, Set<string>>();
   let baseSlot = -1;
   for (const b of bodies) {
     const slot = (b.extruder ?? 1) - 1;
     if (b.name === 'base') baseSlot = slot;
-    names.set(slot, [...(names.get(slot) ?? []), b.name === 'base' ? 'plinth' : b.name]);
+    names.set(slot, (names.get(slot) ?? new Set()).add(b.name === 'base' ? 'plinth' : b.name)); // puzzle pieces repeat names
     let ac = acc.get(slot);
     if (!ac) acc.set(slot, (ac = { c0: new Float64Array(nL + 1), c1: new Float64Array(nL + 1) }));
     const { c0, c1 } = ac;
@@ -114,7 +114,7 @@ export function estimatePrint(bodies: Body[], layerMm = 0.2, nozzles: 1 | 2 = 2,
     }
   }
   const costliest = [...charged]
-    .map(([s, sw]) => ({ slot: s, name: names.get(s)!.filter((x) => x !== 'plinth').join(', ') || 'plinth', layers: count(occ.get(s)!), swaps: sw }))
+    .map(([s, sw]) => ({ slot: s, name: [...names.get(s)!].filter((x) => x !== 'plinth').join(', ') || 'plinth', layers: count(occ.get(s)!), swaps: sw }))
     .sort((a, b) => b.swaps - a.swaps);
 
   return { swaps, purgeG: swaps * PURGE_G_PER_SWAP, extraHours: (swaps * SECONDS_PER_SWAP) / 3600, nozzleOf, costliest };

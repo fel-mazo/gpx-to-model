@@ -1,3 +1,4 @@
+import { puzzleMasks } from './puzzle';
 import { CLASS_NAMES, TerrainClass as T, type Body, type ClassId, type ModelGrid, type ModelParams } from './types';
 
 type OffsetFn = (c: number, x: number, y: number) => number;
@@ -65,6 +66,12 @@ function offsetFn(params: ModelParams): OffsetFn {
 
 
 export function buildBodies(grid: ModelGrid, params: ModelParams, mode: 'multi' | 'single'): Body[] {
+  if (params.puzzlePieces > 1 && grid.mask)
+    return puzzleMasks(grid, params.puzzlePieces, params.puzzleGapMm).flatMap((mask, piece) => pieceBodies({ ...grid, mask }, params, mode).map((b) => ({ ...b, piece })));
+  return pieceBodies(grid, params, mode);
+}
+
+function pieceBodies(grid: ModelGrid, params: ModelParams, mode: 'multi' | 'single'): Body[] {
   const off = offsetFn(params);
   const cut = cutGrid(grid);
   if (mode === 'single') return [singleBody(grid, cut, params, off)];

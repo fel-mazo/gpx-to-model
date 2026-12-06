@@ -12,8 +12,8 @@ const esc = (s: string) =>
 const num = (v: number) => Math.round(v * 1000) / 1000;
 
 /**
- * 3MF with one mesh object per body, grouped into a single assembly so slicers load one object with coloured parts.
- * bedCentre: place the model's XY bbox centre there (bed mm); otherwise it stays at the origin.
+ * 3MF with one mesh object per body, grouped into one assembly per puzzle piece (just one without a puzzle) so slicers
+ * load one object with coloured parts per piece. bedCentre: place the model's XY bbox centre there (bed mm); otherwise it stays at the origin.
  */
 export function export3MF(bodies: Body[], name = 'terrain', bedCentre?: [number, number]): Uint8Array {
   const out: string[] = [
@@ -33,9 +33,15 @@ export function export3MF(bodies: Body[], name = 'terrain', bedCentre?: [number,
     out.push(s.join(''));
   });
 
-  const asm = bodies.length + 2;
-  out.push(`<object id="${asm}" type="model" name="${esc(name)}"><components>\n`);
-  bodies.forEach((_, m) => out.push(`<component objectid="${m + 2}"/>\n`));
+  const pieces = new Map<number, number[]>(); // piece → its bodies
+  bodies.forEach((b, m) => pieces.set(b.piece ?? 0, [...(pieces.get(b.piece ?? 0) ?? []), m]));
+  const groups = [...pieces.values()];
+  const objName = (g: number) => (groups.length > 1 ? `${name} · piece ${g + 1}` : name);
+  groups.forEach((ms, g) => {
+    out.push(`<object id="${bodies.length + 2 + g}" type="model" name="${esc(objName(g))}"><components>\n`);
+    for (const m of ms) out.push(`<component objectid="${m + 2}"/>\n`);
+    out.push('</components></object>\n');
+  });
   let transform = '';
   if (bedCentre) {
     let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
@@ -46,18 +52,21 @@ export function export3MF(bodies: Body[], name = 'terrain', bedCentre?: [number,
       }
     transform = ` transform="1 0 0 0 1 0 0 0 1 ${num(bedCentre[0] - (x0 + x1) / 2)} ${num(bedCentre[1] - (y0 + y1) / 2)} 0"`;
   }
-  out.push(`</components></object>\n</resources>\n<build><item objectid="${asm}"${transform}/></build>\n</model>\n`);
+  out.push(`</resources>\n<build>${groups.map((_, g) => `<item objectid="${bodies.length + 2 + g}"${transform}/>`).join('')}</build>\n</model>\n`);
 
   // Bambu Studio / OrcaSlicer extension: keep part names and pre-assign each part's extruder. Flushing into the
   // object's infill hides purge inside the core: −20% purge on an H2D test print. (A project_settings.config
   // would be ignored: Bambu only reads it from 3MFs that Bambu Studio wrote.)
-  const settings = [
-    `<?xml version="1.0" encoding="UTF-8"?>\n<config>\n<object id="${asm}">\n<metadata key="name" value="${esc(name)}"/>\n<metadata key="extruder" value="1"/>\n<metadata key="flush_into_infill" value="1"/>\n`,
-  ];
-  bodies.forEach((b, m) =>
-    settings.push(`<part id="${m + 2}" subtype="normal_part">\n<metadata key="name" value="${esc(b.name)}"/>\n<metadata key="extruder" value="${b.extruder ?? m + 1}"/>\n</part>\n`),
-  );
-  settings.push('</object>\n</config>\n');
+  const settings = ['<?xml version="1.0" encoding="UTF-8"?>\n<config>\n'];
+  groups.forEach((ms, g) => {
+    settings.push(`<object id="${bodies.length + 2 + g}">\n<metadata key="name" value="${esc(objName(g))}"/>\n<metadata key="extruder" value="1"/>\n<metadata key="flush_into_infill" value="1"/>\n`);
+    for (const m of ms) {
+      const b = bodies[m];
+      settings.push(`<part id="${m + 2}" subtype="normal_part">\n<metadata key="name" value="${esc(b.name)}"/>\n<metadata key="extruder" value="${b.extruder ?? m + 1}"/>\n</part>\n`);
+    }
+    settings.push('</object>\n');
+  });
+  settings.push('</config>\n');
 
   return zipSync({
     '[Content_Types].xml': strToU8(CONTENT_TYPES),

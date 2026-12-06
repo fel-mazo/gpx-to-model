@@ -224,7 +224,7 @@ export function buildModelGrid(
   }
   // Lakes from terrain tiles are already flat; recesses and waves come from mesh.ts offsets.
   const outline = Float64Array.from(spec.outline, (t, k) => t * (k % 2 ? ny : nx) * cellMm);
-  const mask = params.landOnly || !isConvex(outline) ? footprintField(outline, nx, ny, cellMm, elevM, sea, pathMask, params.landOnly) : null;
+  const mask = params.landOnly || params.puzzlePieces > 1 || !isConvex(outline) ? footprintField(outline, nx, ny, cellMm, elevM, sea, pathMask, params.landOnly) : null;
   const { classSlot, bandSlots } = params.filaments;
   const slots = new Uint8Array(n);
   if (params.colorBy !== 'elevation') {

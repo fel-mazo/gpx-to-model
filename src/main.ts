@@ -85,6 +85,8 @@ const FIELDS: [NumKey, string, string, number, number, number, string, string][]
   ['skinMm', 'Colour skin', 'mm', 0.2, 0.4, 20, 'relief', 'Thickness of the coloured layer over the charcoal core'],
   ['pathWidthMm', 'Width', 'mm', 0.2, 0.4, 8, 'path', 'Width of the track ridge'],
   ['pathRaiseMm', 'Raise', 'mm', 0.1, 0, 5, 'path', 'Height of the track ridge above the terrain'],
+  ['puzzlePieces', 'Pieces', 'pcs', 1, 0, 100, 'puzzle', 'Cut the print into about this many interlocking jigsaw pieces; 0 = one solid print'],
+  ['puzzleGapMm', 'Gap', 'mm', 0.05, 0.1, 1, 'puzzle', 'Clearance between neighbouring pieces: larger fits looser'],
   ['snowlineM', 'Snowline', 'm', 100, 0, 9000, 'terrain', 'Ground above this altitude becomes snow'],
   ['rockSlopeDeg', 'Rock above', '°', 1, 5, 89, 'terrain', 'Slopes steeper than this become rock'],
 ];
@@ -627,10 +629,13 @@ function makeLabel(g: ModelGrid): Body | null {
   const f = params.filaments;
   const text = params.labelText || (track ? autoLabelText(track.name, track.points) : '');
   // the coast has no straight wall to carry it
-  const body = params.label && text && !params.landOnly ? buildLabel(g.outline, params.baseMm, text, f.colors[f.baseSlot], f.baseSlot + 1) : null;
+  const puzzle = params.puzzlePieces > 1;
+  const body = params.label && text && !params.landOnly && !puzzle ? buildLabel(g.outline, params.baseMm, text, f.colors[f.baseSlot], f.baseSlot + 1) : null;
   $('label-note').textContent = params.landOnly
     ? 'No plinth label with Land only: the coast has no straight wall to carry it'
-    : 'Label too long for this plinth — shorten it or raise the plinth';
+    : puzzle
+      ? 'No plinth label on a puzzle: the cuts would split it'
+      : 'Label too long for this plinth — shorten it or raise the plinth';
   $('label-note').hidden = !params.label || !text || !!body;
   return body;
 }
@@ -657,6 +662,7 @@ function showStats(spec: GridSpec) {
   s.innerHTML =
     `<span><b>${(spec.nx * spec.cellMm).toFixed(0)} × ${(spec.ny * spec.cellMm).toFixed(0)} × ${zMax.toFixed(1)}</b> mm</span>` +
     `<span><b>${(tris / 1e6).toFixed(2)}</b> M triangles</span>` +
+    (bodies[0]?.piece !== undefined ? `<span><b>${new Set(bodies.map((b) => b.piece)).size}</b> pieces</span>` : '') +
     `<span><b>${km2.toLocaleString('en-US', { maximumFractionDigits: km2 < 100 ? 1 : 0 }).replace(/,/g, '\u202f')}</b> km²</span>` +
     `<span><b>1 : ${group3(Number((mPerMm * 1000).toPrecision(2)))}</b></span>` +
     `<span class="scalebar" title="${bar.label} at the model's scale"><i></i>${bar.label}</span>`;

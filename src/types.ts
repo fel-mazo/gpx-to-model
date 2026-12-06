@@ -146,6 +146,9 @@ export interface ModelParams {
   detailMm: number;
   colorBy: ColorBy; // default 'elevation'
   bandCount: number; // elevation bands 2..6 (default 3)
+  /** Cut the print into about this many interlocking jigsaw pieces, each its own object (0 or 1 = one solid print). */
+  puzzlePieces: number;
+  puzzleGapMm: number; // clearance between neighbouring pieces (default 0.3)
   /** Raised label on the south-facing plinth wall, in the plinth filament (default true). */
   label: boolean;
   labelText: string; // empty = auto from the track: name, distance km, D+ m
@@ -178,6 +181,8 @@ export const DEFAULT_PARAMS: ModelParams = {
   detailMm: 0.6,
   colorBy: 'elevation',
   bandCount: 3,
+  puzzlePieces: 0,
+  puzzleGapMm: 0.3,
   label: true,
   labelText: '',
   baseMm: 6,
@@ -222,7 +227,7 @@ export interface ModelGrid {
   outline: Float64Array;
   /**
    * (nx+1)*(ny+1) footprint field, mm, > 0 inside, never 0: set when the outline alone can't describe the footprint
-   * (concave outline, landOnly); mesh.ts clips along its zero contour. null: the convex outline is the footprint.
+   * (concave outline, landOnly, puzzle); mesh.ts clips along its zero contour. null: the convex outline is the footprint.
    */
   mask: Float32Array | null;
   /** nx*ny filament slot per cell (from colorBy + params.filaments); mesh groups skin bodies by this. */
@@ -246,4 +251,5 @@ export interface Body {
   positions: Float32Array; // xyz triplets
   indices: Uint32Array;
   extruder?: number; // 1-based slicer extruder / filament (multi: slot + 1)
+  piece?: number; // puzzle piece (0-based); bodies of one piece export as one object
 }
