@@ -24,7 +24,7 @@ import { buildBodies } from './mesh';
 import { export3MF, exportSTL } from './export';
 import { estimatePrint } from './printplan';
 import { createViewer } from './viewer';
-import { fitShape, polygonArea } from './shape';
+import { fitPolygon, fitShape, polygonArea } from './shape';
 import { autoLabelText, buildLabel } from './label';
 
 const MAX_CELLS = 400_000;
@@ -62,6 +62,9 @@ let run = 0; // generation token: only the latest run may touch the scene, stats
 let fetching = false; // the latest run is downloading terrain
 let genKey = ''; // fetchKey of the last Generate, to tell whether the area/size fields are stale
 let trackCount = 0;
+let boundary: LatLon[] | null = null; // drawn footprint for the current track; null = params.shape around the track
+let stopDraw: (() => void) | null = null; // cancels boundary drawing in progress
+let syncShape = () => {};
 
 // ---------- controls ----------
 
@@ -134,11 +137,14 @@ for (const [key, label, unit, step, min, max, group, hint] of FIELDS) {
   group.setAttribute('role', 'group');
   group.setAttribute('aria-label', 'Map shape');
   const rotation = document.querySelector<HTMLInputElement>('[data-key="rotationDeg"] input')!;
-  const sync = () => {
-    for (const b of group.children) b.setAttribute('aria-pressed', String((b as HTMLElement).dataset.shape === params.shape));
-    rotation.disabled = params.shape === 'circle';
+  const margin = document.querySelector<HTMLInputElement>('[data-key="radiusKm"] input')!;
+  const sync = (syncShape = () => {
+    for (const b of group.children) b.setAttribute('aria-pressed', String(!boundary && (b as HTMLElement).dataset.shape === params.shape));
+    rotation.disabled = params.shape === 'circle' || !!boundary;
+    margin.disabled = !!boundary;
+    $('clear-boundary').hidden = !boundary;
     group.style.setProperty('--rot', `${-params.rotationDeg}deg`);
-  };
+  });
   for (const shape of MAP_SHAPES) {
     const b = document.createElement('button');
     b.type = 'button';
@@ -148,6 +154,7 @@ for (const [key, label, unit, step, min, max, group, hint] of FIELDS) {
     b.innerHTML = `<svg viewBox="0 0 20 20" aria-hidden="true">${ICONS[shape]}</svg>`;
     b.addEventListener('click', () => {
       params.shape = shape;
+      boundary = null;
       sync();
       updateStale();
     });
@@ -455,6 +462,9 @@ function setExportable(on: boolean) {
 }
 
 function clearModel() {
+  stopDraw?.();
+  stopDraw = null;
+  $<HTMLButtonElement>('draw').disabled = true;
   data = grid = null;
   bodies = [];
   viewer.show([]);
@@ -465,13 +475,45 @@ function clearModel() {
   renderNotes();
 }
 
+// ---------- footprint: land only, drawn boundary ----------
+
+$<HTMLInputElement>('land-only').addEventListener('change', (e) => {
+  params.landOnly = (e.target as HTMLInputElement).checked;
+  scheduleRebuild();
+});
+
+$('draw').addEventListener('click', () => {
+  if (!data || stopDraw) return;
+  const { bbox, nx, ny, cellMm } = data.spec;
+  $<HTMLButtonElement>('draw').disabled = true;
+  setStatus('Click around the area to print, on or off the model. Click the first point, double-click or press Enter to close; Backspace undoes, Esc cancels.', 'ok');
+  stopDraw = viewer.draw(params.baseMm, (pts) => {
+    stopDraw = null;
+    $<HTMLButtonElement>('draw').disabled = false;
+    if (!pts) return setStatus(isStale() ? STALE : READY, 'ok');
+    // model mm → lat/lon of the fetched grid (x east from its west edge, y north from its south edge)
+    boundary = pts.map(([x, y]) => ({
+      lon: bbox.west + (x / (nx * cellMm)) * (bbox.east - bbox.west),
+      lat: bbox.south + (y / (ny * cellMm)) * (bbox.north - bbox.south),
+    }));
+    syncShape();
+    generate();
+  });
+});
+
+$('clear-boundary').addEventListener('click', () => {
+  boundary = null;
+  syncShape();
+  updateStale();
+});
+
 // ---------- pipeline ----------
 
 const fetchKey = () =>
-  [track?.id, params.shape, params.shape === 'circle' ? 0 : params.rotationDeg, params.radiusKm, params.sizeMm, params.resolutionMm].join('|');
+  [track?.id, params.shape, params.shape === 'circle' ? 0 : params.rotationDeg, params.radiusKm, params.sizeMm, params.resolutionMm, JSON.stringify(boundary)].join('|');
 
 function gridSpec(points: LatLon[]): { spec: GridSpec; note?: string } {
-  const { bbox, outline } = fitShape(points, params.radiusKm, params.shape, params.rotationDeg);
+  const { bbox, outline } = boundary ? fitPolygon(boundary) : fitShape(points, params.radiusKm, params.shape, params.rotationDeg);
   const midLat = (((bbox.north + bbox.south) / 2) * Math.PI) / 180;
   const widthM = (bbox.east - bbox.west) * 111320 * Math.cos(midLat);
   const heightM = (bbox.north - bbox.south) * 111320; // same metres/degree as fitShape, so the outline isn't squashed
@@ -574,6 +616,7 @@ async function rebuild(id: number, points: LatLon[]) {
   updateBed();
   showPresentClasses();
   syncGenerate();
+  $<HTMLButtonElement>('draw').disabled = !!stopDraw;
   setStatus(isStale() ? STALE : READY, 'ok');
 }
 
@@ -583,7 +626,11 @@ let labelBody: Body | null = null;
 function makeLabel(g: ModelGrid): Body | null {
   const f = params.filaments;
   const text = params.labelText || (track ? autoLabelText(track.name, track.points) : '');
-  const body = params.label && text ? buildLabel(g.outline, params.baseMm, text, f.colors[f.baseSlot], f.baseSlot + 1) : null;
+  // the coast has no straight wall to carry it
+  const body = params.label && text && !params.landOnly ? buildLabel(g.outline, params.baseMm, text, f.colors[f.baseSlot], f.baseSlot + 1) : null;
+  $('label-note').textContent = params.landOnly
+    ? 'No plinth label with Land only: the coast has no straight wall to carry it'
+    : 'Label too long for this plinth — shorten it or raise the plinth';
   $('label-note').hidden = !params.label || !text || !!body;
   return body;
 }
@@ -601,7 +648,8 @@ function showStats(spec: GridSpec) {
     tris += b.indices.length / 3;
     for (let i = 2; i < b.positions.length; i += 3) if (b.positions[i] > zMax) zMax = b.positions[i];
   }
-  const km2 = (polygonArea(spec.outline) * spec.widthM * spec.heightM) / 1e6;
+  const inside = grid?.mask ? grid.mask.reduce((n, f) => n + +(f > 0), 0) / grid.mask.length : polygonArea(spec.outline);
+  const km2 = (inside * spec.widthM * spec.heightM) / 1e6;
   const mPerMm = spec.widthM / (spec.nx * spec.cellMm); // ground metres per model mm
   const bar = scaleBar(mPerMm);
   const s = $('stats');
@@ -769,6 +817,8 @@ function loadTrack(xml: string, fileName: string) {
       doc.querySelector('trk > name, rte > name, metadata > name')?.textContent?.trim() ||
       fileName.replace(/\.gpx$/i, '');
     track = { id: ++trackCount, name, points };
+    boundary = null;
+    syncShape();
     $('track-name').textContent = `${name}, ${points.length.toLocaleString()} points`;
     const b: BBox = trackBBox(points, 0);
     $('map-title').textContent = name;

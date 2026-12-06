@@ -1,3 +1,4 @@
+import { isConvex } from './shape';
 import { CLASS_COUNT, TerrainClass as T, type ClassId, type GridSpec, type ModelGrid, type ModelParams } from './types';
 
 const DETAIL_SCALES_MM = [0.8, 1.5, 3, 6]; // band edges (blur σ on the model): below 0.8 mm (~2 nozzle widths) can't print as shape
@@ -217,16 +218,18 @@ export function buildModelGrid(
 
   for (let k = 0; k < nx * ny; k++) {
     if (pathMask[k]) cls[k] = T.Path;
+    if (params.landOnly && cls[k] === T.Sea) cls[k] = T.Ground; // coast cells the cut keeps a sliver of: no sea-blue rim
     if (cls[k] === T.Sea && !params.enabled[T.Sea]) cls[k] = T.Water;
     if (params.enabled[cls[k] as ClassId] === false) cls[k] = T.Ground;
   }
   // Lakes from terrain tiles are already flat; recesses and waves come from mesh.ts offsets.
   const outline = Float64Array.from(spec.outline, (t, k) => t * (k % 2 ? ny : nx) * cellMm);
+  const mask = params.landOnly || !isConvex(outline) ? footprintField(outline, nx, ny, cellMm, elevM, sea, pathMask, params.landOnly) : null;
   const { classSlot, bandSlots } = params.filaments;
   const slots = new Uint8Array(n);
   if (params.colorBy !== 'elevation') {
     for (let k = 0; k < n; k++) slots[k] = classSlot[cls[k] as ClassId];
-    return { nx, ny, cellMm, z, classes: cls, outline, slots, exaggeration, peakExaggeration, detailGain, bandEdgesM: [], bandEdgesZ: [] };
+    return { nx, ny, cellMm, z, classes: cls, outline, mask, slots, exaggeration, peakExaggeration, detailGain, bandEdgesM: [], bandEdgesZ: [] };
   }
 
   // Hypsometric bands: equal intervals over the land range, inner edges rounded to a nice step.
@@ -289,5 +292,111 @@ export function buildModelGrid(
         : (bandSlots[Math.min(band[k], bandSlots.length - 1)] ?? classSlot[T.Ground]);
   }
   const bandEdgesZ = bandEdgesM.map(zOf);
-  return { nx, ny, cellMm, z, classes: cls, outline, slots, exaggeration, peakExaggeration, detailGain, bandEdgesM, bandEdgesZ };
+  return { nx, ny, cellMm, z, classes: cls, outline, mask, slots, exaggeration, peakExaggeration, detailGain, bandEdgesM, bandEdgesZ };
+}
+
+/**
+ * Footprint field for mesh.ts's marching squares (mm, > 0 inside, never 0) where the convex clip can't do: signed
+ * distance to a concave outline, and with landOnly also the 0.5 m coast contour of the raw DEM (so the coast sits
+ * between samples), forced to agree with the sea mask away from the coast. Keeps the pieces the track touches (else
+ * the largest) and fills holes, so the print is one solid.
+ */
+function footprintField(
+  outline: Float64Array,
+  nx: number,
+  ny: number,
+  c: number,
+  elevM: Float32Array,
+  sea: Uint8Array,
+  pathMask: Uint8Array,
+  landOnly: boolean,
+): Float32Array {
+  const vx = nx + 1, nv = vx * (ny + 1), no = outline.length;
+  const f = new Float32Array(nv);
+  // Inside by crossing parity along each grid row, then distance (clamped to ±c) near each edge.
+  const xs: number[] = [];
+  for (let j = 0; j <= ny; j++) {
+    const y = (ny - j) * c;
+    xs.length = 0;
+    for (let k = 0; k < no; k += 2) {
+      const ax = outline[k], ay = outline[k + 1], bx = outline[(k + 2) % no], by = outline[(k + 3) % no];
+      if (ay <= y !== by <= y) xs.push(ax + ((y - ay) * (bx - ax)) / (by - ay));
+    }
+    xs.sort((a, b) => a - b);
+    for (let i = 0, q = 0; i <= nx; i++) {
+      while (q < xs.length && xs[q] < i * c) q++;
+      f[j * vx + i] = q % 2 ? c : -c;
+    }
+  }
+  for (let k = 0; k < no; k += 2) {
+    const ax = outline[k], ay = outline[k + 1], dx = outline[(k + 2) % no] - ax, dy = outline[(k + 3) % no] - ay;
+    const L2 = dx * dx + dy * dy || 1;
+    const i0 = Math.max(0, Math.floor(Math.min(ax, ax + dx) / c) - 1), i1 = Math.min(nx, Math.ceil(Math.max(ax, ax + dx) / c) + 1);
+    const j0 = Math.max(0, ny - Math.ceil(Math.max(ay, ay + dy) / c) - 1), j1 = Math.min(ny, ny - Math.floor(Math.min(ay, ay + dy) / c) + 1);
+    for (let j = j0; j <= j1; j++)
+      for (let i = i0; i <= i1; i++) {
+        const px = i * c - ax, py = (ny - j) * c - ay, v = j * vx + i;
+        const t = Math.max(0, Math.min(1, (px * dx + py * dy) / L2));
+        const d = Math.hypot(px - t * dx, py - t * dy);
+        if (d < Math.abs(f[v])) f[v] = f[v] > 0 ? d : -d;
+      }
+  }
+  if (landOnly)
+    for (let j = 0; j <= ny; j++)
+      for (let i = 0; i <= nx; i++) {
+        let s = 0, l = 0;
+        for (const [ci, cj] of [[i - 1, j - 1], [i, j - 1], [i - 1, j], [i, j]])
+          if (ci >= 0 && cj >= 0 && ci < nx && cj < ny) sea[cj * nx + ci] ? s++ : l++;
+        const v = j * vx + i;
+        let e = elevM[v] - 0.5; // the sea mask's threshold
+        if (!l) e = Math.min(e, -0.1);
+        else if (!s) e = Math.max(e, 0.1);
+        f[v] = Math.min(f[v], Math.max(-c, Math.min(c, (e * c) / 10)));
+      }
+  const tiny = 1e-3 * c; // keeps every crossing strictly inside its cell side
+  for (let v = 0; v < nv; v++) if (Math.abs(f[v]) < tiny) f[v] = f[v] > 0 ? tiny : -tiny;
+
+  // Pieces: inside vertices 8-connected (mesh.ts keeps a saddle cell's two inside corners in one ring).
+  const comp = new Int32Array(nv).fill(-1), stack = new Int32Array(nv), sizes: number[] = [];
+  for (let v0 = 0; v0 < nv; v0++) {
+    if (f[v0] <= 0 || comp[v0] >= 0) continue;
+    const id = sizes.length;
+    let sp = 0, size = 0;
+    comp[v0] = id;
+    stack[sp++] = v0;
+    while (sp > 0) {
+      const v = stack[--sp], i = v % vx, j = (v - i) / vx;
+      size++;
+      for (let jj = Math.max(0, j - 1); jj <= Math.min(ny, j + 1); jj++)
+        for (let ii = Math.max(0, i - 1); ii <= Math.min(nx, i + 1); ii++) {
+          const w = jj * vx + ii;
+          if (f[w] > 0 && comp[w] < 0) (comp[w] = id), (stack[sp++] = w);
+        }
+    }
+    sizes.push(size);
+  }
+  if (!sizes.length) return landOnly ? footprintField(outline, nx, ny, c, elevM, sea, pathMask, false) : f; // no land at all
+  const keep = new Uint8Array(sizes.length);
+  for (let k = 0; k < nx * ny; k++) {
+    if (!pathMask[k]) continue;
+    const v = ((k - (k % nx)) / nx) * vx + (k % nx);
+    for (const w of [v, v + 1, v + vx, v + vx + 1]) if (comp[w] >= 0) keep[comp[w]] = 1;
+  }
+  if (!keep.includes(1)) keep[sizes.reduce((b, s, k) => (s > sizes[b] ? k : b), 0)] = 1;
+  for (let v = 0; v < nv; v++) if (f[v] > 0 && !keep[comp[v]]) f[v] = -c;
+
+  // Holes: outside vertices (4-connected, the complement of the 8-connected inside) not reaching the border.
+  const out = new Uint8Array(nv);
+  let sp = 0;
+  for (let v = 0; v < nv; v++) {
+    const i = v % vx, j = (v - i) / vx;
+    if (f[v] <= 0 && (i === 0 || j === 0 || i === nx || j === ny)) (out[v] = 1), (stack[sp++] = v);
+  }
+  while (sp > 0) {
+    const v = stack[--sp], i = v % vx;
+    for (const w of [i > 0 ? v - 1 : -1, i < nx ? v + 1 : -1, v - vx, v + vx < nv ? v + vx : -1])
+      if (w >= 0 && f[w] <= 0 && !out[w]) (out[w] = 1), (stack[sp++] = w);
+  }
+  for (let v = 0; v < nv; v++) if (f[v] <= 0 && !out[v]) f[v] = c;
+  return f;
 }

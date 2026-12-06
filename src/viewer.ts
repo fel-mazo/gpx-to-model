@@ -188,7 +188,103 @@ export function createViewer(container: HTMLElement) {
     renderer.render(scene, camera);
   });
 
-  return { show, setColor, setReference, setBed, setScaleBar, reframe: () => place(true) };
+  /**
+   * Boundary drawing, top-down: click to add a point (on the terrain, else on the plane z = planeZ), click the first
+   * point, double-click or press Enter to close, Backspace to undo, Esc to cancel. done gets the points in model mm,
+   * or null. Returns a cancel function.
+   */
+  function draw(planeZ: number, done: (pts: [number, number][] | null) => void): () => void {
+    const el = renderer.domElement;
+    const mbox = new THREE.Box3().setFromObject(model);
+    const c = mbox.getCenter(new THREE.Vector3()), r = mbox.getSize(new THREE.Vector3()).length() / 2;
+    const half = Math.min(THREE.MathUtils.degToRad(camera.fov / 2), Math.atan(Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * camera.aspect));
+    const dist = (r / Math.sin(half)) * 1.02;
+    camera.position.set(c.x, c.y - dist * 1e-3, c.z + dist); // straight down, north up
+    controls.target.copy(c);
+    controls.enableRotate = false;
+    controls.update();
+
+    const pts: [number, number, number][] = []; // picked x, y, z: drawn where clicked, so no parallax
+    const geo = new THREE.BufferGeometry();
+    const mat = { color: 0xd63c24, depthTest: false, transparent: true };
+    const line = new THREE.Line(geo, new THREE.LineBasicMaterial(mat));
+    const dots = new THREE.Points(geo, new THREE.PointsMaterial({ ...mat, size: 7, sizeAttenuation: false }));
+    line.renderOrder = dots.renderOrder = 999;
+    scene.add(line, dots);
+    const redraw = (cursor?: [number, number, number]) => {
+      const line = [...pts, ...(cursor ? [cursor] : [])].flat();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(line, 3)); // setFromPoints can't grow a buffer
+      geo.computeBoundingSphere();
+    };
+
+    const ray = new THREE.Raycaster(), ndc = new THREE.Vector2(), plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), -planeZ);
+    /** terrain: raycast the model (slow on a big mesh, so clicks only), else the plane. */
+    const pick = (ev: PointerEvent, terrain: boolean): [number, number, number] | null => {
+      const rect = el.getBoundingClientRect();
+      ndc.set(((ev.clientX - rect.left) / rect.width) * 2 - 1, -((ev.clientY - rect.top) / rect.height) * 2 + 1);
+      ray.setFromCamera(ndc, camera);
+      const hit = (terrain && ray.intersectObjects(model.children, false)[0]?.point) || ray.ray.intersectPlane(plane, new THREE.Vector3());
+      return hit ? [hit.x, hit.y, hit.z] : null;
+    };
+    const screenPx = ([x, y, z]: [number, number, number]) => {
+      const v = new THREE.Vector3(x, y, z).project(camera);
+      return [((v.x + 1) / 2) * el.clientWidth, ((1 - v.y) / 2) * el.clientHeight];
+    };
+    const near = (a: [number, number, number], ev: PointerEvent, px: number) => {
+      const [sx, sy] = screenPx(a), rect = el.getBoundingClientRect();
+      return Math.hypot(sx - (ev.clientX - rect.left), sy - (ev.clientY - rect.top)) < px;
+    };
+    const area = () => pts.reduce((s, [x, y], k) => s + x * pts[(k + 1) % pts.length][1] - pts[(k + 1) % pts.length][0] * y, 0) / 2;
+
+    let down: [number, number] | null = null;
+    const onDown = (ev: PointerEvent) => void (down = [ev.clientX, ev.clientY]);
+    const onUp = (ev: PointerEvent) => {
+      if (ev.button !== 0 || !down || Math.hypot(ev.clientX - down[0], ev.clientY - down[1]) > 4) return; // a pan, not a click
+      if (pts.length > 2 && near(pts[0], ev, 10)) return finish(true);
+      const p = pick(ev, true);
+      if (p && !(pts.length && near(pts[pts.length - 1], ev, 6))) pts.push(p), redraw(p);
+    };
+    const onMove = (ev: PointerEvent) => {
+      const p = pts.length ? pick(ev, false) : null;
+      if (p) redraw(p);
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') finish(false);
+      else if (ev.key === 'Enter') finish(true);
+      else if (ev.key === 'Backspace' && pts.length && !(ev.target instanceof HTMLInputElement)) ev.preventDefault(), pts.pop(), redraw();
+    };
+    const onDbl = () => finish(true);
+    el.addEventListener('pointerdown', onDown);
+    el.addEventListener('pointerup', onUp);
+    el.addEventListener('pointermove', onMove);
+    el.addEventListener('dblclick', onDbl);
+    window.addEventListener('keydown', onKey);
+    el.style.cursor = 'crosshair';
+
+    let open = true;
+    function finish(close: boolean, silent = false) {
+      if (!open || (close && (pts.length < 3 || Math.abs(area()) < 1))) return; // closing needs a real polygon
+      open = false;
+      el.removeEventListener('pointerdown', onDown);
+      el.removeEventListener('pointerup', onUp);
+      el.removeEventListener('pointermove', onMove);
+      el.removeEventListener('dblclick', onDbl);
+      window.removeEventListener('keydown', onKey);
+      el.style.cursor = '';
+      scene.remove(line, dots);
+      geo.dispose();
+      (line.material as THREE.Material).dispose();
+      (dots.material as THREE.Material).dispose();
+      controls.enableRotate = true;
+      if (!silent) {
+        place(true);
+        done(close ? pts.map(([x, y]) => [x, y]) : null);
+      }
+    }
+    return () => finish(false, true);
+  }
+
+  return { show, setColor, setReference, setBed, setScaleBar, draw, reframe: () => place(true) };
 }
 
 // ---------- real-size reference objects (mm, z up, resting on z = 0) ----------

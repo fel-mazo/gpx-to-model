@@ -86,6 +86,26 @@ export function fitShape(points: LatLon[], marginKm: number, shape: MapShape, ro
   return { bbox, outline };
 }
 
+/** A drawn boundary as the footprint: its lat/lon box and the polygon as a CCW outline in fractions of that box. */
+export function fitPolygon(points: LatLon[]): { bbox: BBox; outline: number[] } {
+  const lat = points.map((p) => p.lat), lon = points.map((p) => p.lon);
+  const bbox: BBox = { south: Math.min(...lat), north: Math.max(...lat), west: Math.min(...lon), east: Math.max(...lon) };
+  const u = (p: LatLon) => [(p.lon - bbox.west) / (bbox.east - bbox.west), (p.lat - bbox.south) / (bbox.north - bbox.south)];
+  const outline = points.flatMap(u);
+  return { bbox, outline: polygonArea(outline) < 0 ? [...points].reverse().flatMap(u) : outline };
+}
+
+/** True when a CCW flat [x0,y0,...] polygon has no reflex corner. */
+export function isConvex(p: ArrayLike<number>): boolean {
+  const n = p.length / 2;
+  for (let k = 0; k < n; k++) {
+    const a = 2 * k, b = (2 * k + 2) % p.length, c = (2 * k + 4) % p.length;
+    const cross = (p[b] - p[a]) * (p[c + 1] - p[b + 1]) - (p[b + 1] - p[a + 1]) * (p[c] - p[b]);
+    if (cross < -1e-9 * (Math.abs(p[a]) + Math.abs(p[a + 1]) + 1) ** 2) return false;
+  }
+  return true;
+}
+
 /** Shoelace area of a flat [x0,y0,...] polygon (positive when CCW). */
 export function polygonArea(p: ArrayLike<number>): number {
   let a = 0;

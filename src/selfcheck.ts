@@ -109,6 +109,7 @@ function checkSkins(bodies: Body[]) {
 // Footprint: no vertex outside the outline (1e-6 + float32 rounding), bottom area = polygon area.
 // Footprint: no vertex outside the outline (1e-6 + float32 rounding), bottom area = polygon area
 // (skins: summed; height slabs: band faces lying on the plinth top).
+// Masked (concave / land-only) footprints: no outline to test against, so skins / band floors must match the base.
 function checkFootprint(grid: ModelGrid, bodies: Body[], slabBase?: number) {
   const o = grid.outline, n = o.length / 2;
   let A = 0;
@@ -123,7 +124,8 @@ function checkFootprint(grid: ModelGrid, bodies: Body[], slabBase?: number) {
     }
     return s;
   };
-  for (const b of bodies) {
+  if (grid.mask) A = down(bodies[0]);
+  for (const b of grid.mask ? [] : bodies) {
     for (let v = 0; v < b.positions.length; v += 3) {
       const x = b.positions[v], y = b.positions[v + 1], tol = 1e-6 + 6e-8 * (Math.abs(x) + Math.abs(y));
       for (let k = 0; k < n; k++) {
@@ -274,7 +276,7 @@ assert(!noForest.classes.includes(T.Forest) && !noForest.classes.includes(T.Path
   const fil = defaultFilaments(9); // ground and forest on their own slots, so pinches occur
   const classes = new Uint8Array(30).map((_, k) => ((k % 6) + Math.floor(k / 6)) % 2);
   const slots = classes.map((c) => fil.classSlot[c as ClassId]);
-  const cb: ModelGrid = { nx: 6, ny: 5, cellMm: 0.4, z: new Float32Array(42).fill(8), classes, slots, exaggeration: 1, peakExaggeration: 1, detailGain: 1, bandEdgesM: [], bandEdgesZ: [], outline: Float64Array.of(0, 0, 2.4, 0, 2.4, 2, 0, 2) };
+  const cb: ModelGrid = { nx: 6, ny: 5, cellMm: 0.4, z: new Float32Array(42).fill(8), classes, slots, exaggeration: 1, peakExaggeration: 1, detailGain: 1, bandEdgesM: [], bandEdgesZ: [], outline: Float64Array.of(0, 0, 2.4, 0, 2.4, 2, 0, 2), mask: null };
   run('checkerboard', cb, { ...params, filaments: fil }, 'multi');
 }
 
@@ -369,6 +371,56 @@ assert(!noForest.classes.includes(T.Forest) && !noForest.classes.includes(T.Path
   assert(Math.abs(amp(deep, 3) / amp(flat, 3) - 1) < 0.15, `ripples changed ${amp(flat, 3)} → ${amp(deep, 3)} mm`);
 }
 
+// Concave drawn boundary (5-point star): marching-squares clip, per-cell floors, watertight, area ≈ the polygon's.
+{
+  const star = Array.from({ length: 10 }, (_, q) => {
+    const a = Math.PI / 2 + (q * Math.PI) / 5, r = q % 2 ? 0.4 : 1;
+    return [0.5 + 0.5 * r * Math.cos(a), 0.5 + 0.5 * r * Math.sin(a)];
+  });
+  const lo = [0, 1].map((a) => Math.min(...star.map((p) => p[a]))), hi = [0, 1].map((a) => Math.max(...star.map((p) => p[a])));
+  const shape = star.flatMap((p) => [0, 1].map((a) => (p[a] - lo[a]) / (hi[a] - lo[a])));
+  const E: ModelParams = { ...DEFAULT_PARAMS, snowlineM: 2500 };
+  for (const [tag, P] of [['star/lc', params], ['star/elev', E]] as const) {
+    const g = buildModelGrid({ ...spec, outline: shape }, elev, land, path, P);
+    assert(g.mask, 'concave outline without a mask');
+    for (const mode of ['multi', 'single'] as const) {
+      const b = run(`${tag}/${mode}`, g, P, mode)[0];
+      let A = 0, o = g.outline;
+      for (let k = 0; k < o.length; k += 2) A += (o[k] * o[(k + 3) % o.length] - o[(k + 2) % o.length] * o[k + 1]) / 2;
+      let down = 0;
+      for (let f = 0; f < b.indices.length; f += 3) {
+        const [a, c, d] = [b.indices[f] * 3, b.indices[f + 1] * 3, b.indices[f + 2] * 3], p = b.positions;
+        if (p[a + 2] === 0 && p[c + 2] === 0 && p[d + 2] === 0) down -= ((p[c] - p[a]) * (p[d + 1] - p[a + 1]) - (p[d] - p[a]) * (p[c + 1] - p[a + 1])) / 2;
+      }
+      assert(Math.abs(down - A) < 0.02 * A, `${tag}: star footprint ${down} vs polygon ${A}`);
+    }
+  }
+}
+
+// Land only: an island (with a deep enclosed lagoon) the track crosses, an islet it doesn't, open sea around.
+{
+  const nx = 80, ny = 60, vx = nx + 1;
+  const e = new Float32Array(vx * (ny + 1)).map((_, k) => {
+    const i = k % vx, j = (k - i) / vx;
+    const island = 400 - 12 * Math.hypot(i - 30, j - 30), islet = 50 - 20 * Math.hypot(i - 68, j - 12);
+    if (Math.hypot(i - 26, j - 30) < 4) return -40; // lagoon, deeper than −10 m: sea-like, but enclosed
+    return Math.max(island, islet, -50);
+  });
+  const none = new Uint8Array(nx * ny), trk = new Uint8Array(nx * ny).map((_, k) => +(Math.floor(k / nx) === 30 && k % nx > 15 && k % nx < 45));
+  const ls: GridSpec = { ...spec, nx, ny, widthM: nx * 100, heightM: ny * 100, cellMm: 0.4, outline: [0, 0, 1, 0, 1, 1, 0, 1] };
+  const at = (g: ModelGrid, i: number, j: number) => g.mask![j * vx + i];
+  for (const [tag, P] of [['land/lc', { ...params, landOnly: true }], ['land/elev', { ...DEFAULT_PARAMS, landOnly: true }]] as const) {
+    const g = buildModelGrid(ls, e, none, trk, P);
+    assert(at(g, 30, 30) > 0 && at(g, 26, 30) > 0, 'island or its lagoon dropped');
+    assert(at(g, 68, 12) < 0 && at(g, 2, 2) < 0, 'islet or sea kept');
+    assert(!g.classes.includes(T.Sea), 'land only left sea cells');
+    for (const mode of ['multi', 'single'] as const) run(`${tag}/${mode}`, g, P, mode);
+  }
+  const g = buildModelGrid(ls, e, none, none, { ...params, landOnly: true }); // no track: the largest piece
+  assert(at(g, 30, 30) > 0 && at(g, 68, 12) < 0, 'no-track land only did not keep the largest piece');
+  assert(buildModelGrid(ls, e, none, trk, params).mask === null, 'rectangle without land only got a mask');
+}
+
 // Timing on a 400×400 circle.
 const big = synth(400, 400, SHAPES.circle);
 let t0 = performance.now();
@@ -380,6 +432,13 @@ const tMesh = performance.now() - t0;
 t0 = performance.now();
 const bytes = export3MF(bigBodies).length;
 console.log(`400x400 circle multi: buildBodies ${tMesh.toFixed(0)}ms, ${bigBodies.reduce((s, b) => s + b.indices.length / 3, 0)} tris; export3MF ${(performance.now() - t0).toFixed(0)}ms, ${(bytes / 1e6).toFixed(1)}MB`);
+
+t0 = performance.now();
+const landGrid = buildModelGrid(big.spec, big.elev, big.land, big.path, { ...params, landOnly: true });
+const tField = performance.now() - t0;
+t0 = performance.now();
+const landTris = buildBodies(landGrid, { ...params, landOnly: true }, 'multi').reduce((s, b) => s + b.indices.length / 3, 0);
+console.log(`400x400 circle land only: buildModelGrid ${tField.toFixed(0)}ms, buildBodies ${(performance.now() - t0).toFixed(0)}ms, ${landTris} tris`);
 
 // Purge estimate on 2 nozzles: elevation bands vs land cover with 4 filaments (same auto relief).
 for (const [tag, P] of [['elevation', DEFAULT_PARAMS], ['landcover-4', { ...DEFAULT_PARAMS, colorBy: 'landcover', filaments: defaultFilaments(4) }]] as const) {

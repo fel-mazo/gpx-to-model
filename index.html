@@ -39,6 +39,15 @@
       <section class="group">
         <h2>Area and print size</h2>
         <div class="fields" data-group="area"></div>
+        <div class="track-row boundary-row">
+          <button id="draw" class="btn" type="button" disabled>Draw boundary</button>
+          <button id="clear-boundary" class="btn ghost" type="button" hidden>Back to shape</button>
+        </div>
+        <label class="field toggle"><input id="land-only" type="checkbox" /><span>Land only</span></label>
+        <p class="hint">
+          Land only trims the sea at the coast and keeps the land the track touches. Draw a boundary on the model to print
+          just that area; it can run through the sea and let the coast do the rest.
+        </p>
       </section>
 
       <section class="group">

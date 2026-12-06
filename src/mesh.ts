@@ -86,6 +86,7 @@ interface Cut {
   rings: Map<number, { ids: Int32Array; side: Uint8Array; centre: number }>; // clipped cells, CCW
   cx: number; // outline vertex mean: centre of the bottom fans
   cy: number;
+  convex: boolean; // false: the footprint may be concave, so floors are laid per cell instead of fanned from (cx, cy)
 }
 
 /**
@@ -95,6 +96,7 @@ interface Cut {
  * crossings, and grid corners are in iff inside their horizontal line's interval.
  */
 function cutGrid(grid: ModelGrid): Cut {
+  if (grid.mask) return maskCut(grid, grid.mask);
   const { nx, ny, cellMm: c, z } = grid;
   const vx = nx + 1, nv = vx * (ny + 1);
   const snap = (t: number) => {
@@ -234,7 +236,85 @@ function cutGrid(grid: ModelGrid): Cut {
   zs.set(ez, nv);
   let cx = 0, cy = 0;
   for (let k = 0; k < n; k++) (cx += ox[k]), (cy += oy[k]);
-  return { nPts, px, py, zs, kept, rings, cx: cx / n, cy: cy / n };
+  return { nPts, px, py, zs, kept, rings, cx: cx / n, cy: cy / n, convex: true };
+}
+
+/**
+ * Marching squares on the footprint field (> 0 inside, never 0): each cell's ring walks its corners SW, SE, NE, NW,
+ * taking the inside ones and the zero crossing on every side whose ends differ. A crossing depends only on its side's
+ * two end values, so neighbouring cells share it exactly; a saddle keeps both inside corners in one hexagon. Every
+ * ring is convex, so the centre fan works as for the outline clip.
+ */
+function maskCut(grid: ModelGrid, f: Float32Array): Cut {
+  const { nx, ny, cellMm: c, z } = grid;
+  const vx = nx + 1, nv = vx * (ny + 1);
+  const ex: number[] = [], ey: number[] = [], ez: number[] = [];
+  const vxy = (v: number) => [(v % vx) * c, (ny - Math.floor(v / vx)) * c];
+  const crossings = new Map<number, number>();
+  const cross = (a: number, b: number) => {
+    const key = Math.min(a, b) * 2 + +(Math.abs(a - b) !== 1);
+    let id = crossings.get(key);
+    if (id === undefined) {
+      const t = f[a] / (f[a] - f[b]), [ax, ay] = vxy(a), [bx, by] = vxy(b);
+      ex.push(ax + t * (bx - ax)), ey.push(ay + t * (by - ay)), ez.push(z[a] + t * (z[b] - z[a]));
+      crossings.set(key, (id = nv + ex.length - 1));
+    }
+    return id;
+  };
+  const kept = new Uint8Array(nx * ny);
+  const rings: Cut['rings'] = new Map();
+  const ids: number[] = [], on: number[] = []; // ring point, bitmask of the cell sides it lies on
+  const SIDE_AFTER = [S, E, N, W]; // side from corner q to corner q+1
+  const CORNER_ON = [(1 << W) | (1 << S), (1 << S) | (1 << E), (1 << E) | (1 << N), (1 << N) | (1 << W)];
+  for (let j = 0, k = 0; j < ny; j++)
+    for (let i = 0; i < nx; i++, k++) {
+      const v = j * vx + i, corner = [v + vx, v + vx + 1, v + 1, v]; // SW SE NE NW
+      const inside = corner.map((p) => f[p] > 0);
+      const n = inside.filter(Boolean).length;
+      if (n === 4) kept[k] = 1;
+      if (n === 0 || n === 4) continue;
+      ids.length = on.length = 0;
+      for (let q = 0; q < 4; q++) {
+        if (inside[q]) ids.push(corner[q]), on.push(CORNER_ON[q]);
+        if (inside[q] !== inside[(q + 1) % 4]) ids.push(cross(corner[q], corner[(q + 1) % 4])), on.push(1 << SIDE_AFTER[q]);
+      }
+      const m = ids.length, side = new Uint8Array(m);
+      let mx = 0, my = 0;
+      for (let q = 0; q < m; q++) {
+        const common = on[q] & on[(q + 1) % m];
+        side[q] = common ? Math.log2(common) : OUT;
+        const p = ids[q];
+        if (p < nv) {
+          const [x, y] = vxy(p);
+          (mx += x), (my += y);
+        } else (mx += ex[p - nv]), (my += ey[p - nv]);
+      }
+      (mx /= m), (my /= m);
+      const fx = (mx - i * c) / c, fy = ((ny - j) * c - my) / c; // bilinear z, as the outline clip's extra points
+      const top = z[v] + (z[v + 1] - z[v]) * fx, bot = z[v + vx] + (z[v + vx + 1] - z[v + vx]) * fx;
+      ex.push(mx), ey.push(my), ez.push(top + (bot - top) * fy);
+      kept[k] = 2;
+      rings.set(k, { ids: Int32Array.from(ids), side, centre: nv + ex.length - 1 });
+    }
+  const nPts = nv + ex.length;
+  const px = new Float64Array(nPts), py = new Float64Array(nPts), zs = new Float32Array(nPts);
+  for (let p = 0; p < nv; p++) [px[p], py[p]] = vxy(p), (zs[p] = z[p]);
+  px.set(ex, nv);
+  py.set(ey, nv);
+  zs.set(ez, nv);
+  return { nPts, px, py, zs, kept, rings, cx: 0, cy: 0, convex: false };
+}
+
+/** Faces over every in-shape cell on the points P(p), facing up or down: the floor of a concave footprint. */
+function cellFaces(grid: ModelGrid, cut: Cut, m: Mesh, P: (p: number) => number, up: boolean) {
+  // ponytail: 2 triangles per cell, where the convex fan needs one per perimeter edge; a constrained triangulation
+  // of the boundary loops (keeping their collinear points) would cut this if file size matters.
+  const tri = up ? (a: number, b: number, d: number) => m.tri(a, b, d) : (a: number, b: number, d: number) => m.tri(a, d, b);
+  eachCell(grid, cut, (_i, _j, ring, _side, centre) => {
+    const n = ring.length;
+    if (centre < 0) tri(P(ring[0]), P(ring[1]), P(ring[2])), tri(P(ring[0]), P(ring[2]), P(ring[3]));
+    else for (let e = 0; e < n; e++) tri(P(centre), P(ring[e]), P(ring[e + 1 === n ? 0 : e + 1]));
+  });
 }
 
 /** Calls fn for every in-shape cell with its CCW ring (fast cells: SW, SE, NE, NW; centre = -1). */
@@ -549,7 +629,8 @@ function slabBodies(grid: ModelGrid, cut: Cut, params: ModelParams, off: OffsetF
       fan(false);
     };
 
-    const ctr = k === 0 ? m.vert(cut.cx, cut.cy, base) : -1;
+    const ctr = k === 0 && cut.convex ? m.vert(cut.cx, cut.cy, base) : -1;
+    if (k === 0 && !cut.convex) cellFaces(grid, cut, m, (p) => plane(p, 0), false);
     eachCell(grid, cut, (i, j, ring, side, centre) => {
       const g = group[j * nx + i], n = ring.length;
       let mask = 0; // ring edges that are normal|special steps (only matter for normal cells)
@@ -557,7 +638,7 @@ function slabBodies(grid: ModelGrid, cut: Cut, params: ModelParams, off: OffsetF
         const s = side[e], p = ring[e], q = ring[e + 1 === n ? 0 : e + 1];
         if (s === OUT || !keptAt(i + DI[s], j + DJ[s])) {
           wall(p, q, g, false);
-          if (k === 0) m.tri(ctr, plane(q, 0), plane(p, 0)); // band 0 floor: one fan over the perimeter
+          if (k === 0 && cut.convex) m.tri(ctr, plane(q, 0), plane(p, 0)); // band 0 floor: one fan over the perimeter
         } else if (g === 0 && group[(j + DJ[s]) * nx + i + DI[s]] === 1) {
           wall(p, q, 0, true);
           if (e < 31) mask |= 1 << e;
@@ -586,7 +667,8 @@ function plinthBody(grid: ModelGrid, cut: Cut, zTop: number, color: string): Bod
   const top = new Int32Array(cut.nPts).fill(-1), bot = new Int32Array(cut.nPts).fill(-1);
   const T = (p: number) => (top[p] >= 0 ? top[p] : (top[p] = m.vert(cut.px[p], cut.py[p], zTop)));
   const B = (p: number) => (bot[p] >= 0 ? bot[p] : (bot[p] = m.vert(cut.px[p], cut.py[p], 0)));
-  const ct = m.vert(cut.cx, cut.cy, zTop), cb = m.vert(cut.cx, cut.cy, 0);
+  const ct = cut.convex ? m.vert(cut.cx, cut.cy, zTop) : -1, cb = cut.convex ? m.vert(cut.cx, cut.cy, 0) : -1;
+  if (!cut.convex) cellFaces(grid, cut, m, T, true), cellFaces(grid, cut, m, B, false);
   const keptAt = (i: number, j: number) => i >= 0 && j >= 0 && i < nx && j < ny && cut.kept[j * nx + i] > 0;
   eachCell(grid, cut, (i, j, ring, side) => {
     for (let e = 0, n = ring.length; e < n; e++) {
@@ -594,6 +676,7 @@ function plinthBody(grid: ModelGrid, cut: Cut, zTop: number, color: string): Bod
       if (s !== OUT && keptAt(i + DI[s], j + DJ[s])) continue;
       const p = ring[e], q = ring[e + 1 === n ? 0 : e + 1];
       m.wall(B(p), B(q), T(q), T(p));
+      if (!cut.convex) continue;
       m.tri(ct, T(p), T(q));
       m.tri(cb, B(q), B(p));
     }
@@ -650,8 +733,9 @@ function solidBody(grid: ModelGrid, cut: Cut, h: Float32Array, name: string, col
   const top = new Int32Array(cut.nPts).fill(-1), bot = new Int32Array(cut.nPts).fill(-1);
   const T = (p: number) => (top[p] >= 0 ? top[p] : (top[p] = m.vert(px[p], py[p], h[p])));
   const B = (p: number) => (bot[p] >= 0 ? bot[p] : (bot[p] = m.vert(px[p], py[p], 0)));
-  const ctr = m.vert(cut.cx, cut.cy, 0);
+  const ctr = cut.convex ? m.vert(cut.cx, cut.cy, 0) : -1;
   const keptAt = (i: number, j: number) => i >= 0 && j >= 0 && i < nx && j < ny && cut.kept[j * nx + i] > 0;
+  if (!cut.convex) cellFaces(grid, cut, m, B, false);
 
   eachCell(grid, cut, (i, j, ring, side, centre) => {
     const n = ring.length;
@@ -667,7 +751,7 @@ function solidBody(grid: ModelGrid, cut: Cut, h: Float32Array, name: string, col
       if (s !== OUT && keptAt(i + DI[s], j + DJ[s])) continue;
       const p = ring[e], q = ring[e + 1 === n ? 0 : e + 1];
       m.wall(B(p), B(q), T(q), T(p));
-      m.tri(ctr, B(q), B(p)); // bottom fan over the perimeter loop (outline is convex)
+      if (cut.convex) m.tri(ctr, B(q), B(p)); // bottom fan over the perimeter loop
     }
   });
   return m.body(name, color);

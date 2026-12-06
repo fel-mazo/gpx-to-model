@@ -132,6 +132,8 @@ export interface ModelParams {
   shape: MapShape; // default 'rectangle'
   rotationDeg: number; // shape rotation, CCW from north-up, degrees (default 0; ignored for circle)
   radiusKm: number; // margin added around the track bbox (default 1.5)
+  /** Footprint keeps only land (the sea is trimmed at the coast) touched by the track, else the largest piece (default false). */
+  landOnly: boolean;
   sizeMm: number; // longest horizontal side of the print (default 150)
   resolutionMm: number; // grid cell size (default 0.4)
   exaggeration: number; // vertical exaggeration, used when autoRelief is false (default 1.5)
@@ -166,6 +168,7 @@ export const DEFAULT_PARAMS: ModelParams = {
   shape: 'rectangle',
   rotationDeg: 0,
   radiusKm: 1.5,
+  landOnly: false,
   sizeMm: 150,
   resolutionMm: 0.4,
   exaggeration: 1.5,
@@ -201,7 +204,7 @@ export interface GridSpec {
    * Print footprint: convex polygon, counter-clockwise, flat [u0,v0,u1,v1,...] in fractions of the
    * grid extent — u: 0 = west edge … 1 = east edge, v: 0 = SOUTH edge … 1 = north edge.
    * The polygon's bounding box spans the full grid (touches all four sides).
-   * Rectangle at rotation 0 = [0,0, 1,0, 1,1, 0,1].
+   * Rectangle at rotation 0 = [0,0, 1,0, 1,1, 0,1]. A drawn boundary may be concave.
    */
   outline: number[];
 }
@@ -215,8 +218,13 @@ export interface ModelGrid {
   z: Float32Array;
   /** nx*ny final cell classes (ClassId), after derived classes, path and cleanup. */
   classes: Uint8Array;
-  /** Print footprint in model mm (x east, y north), convex, CCW, flat [x0,y0,x1,y1,...]. */
+  /** Print footprint in model mm (x east, y north), CCW, flat [x0,y0,x1,y1,...]; convex unless drawn. */
   outline: Float64Array;
+  /**
+   * (nx+1)*(ny+1) footprint field, mm, > 0 inside, never 0: set when the outline alone can't describe the footprint
+   * (concave outline, landOnly); mesh.ts clips along its zero contour. null: the convex outline is the footprint.
+   */
+  mask: Float32Array | null;
   /** nx*ny filament slot per cell (from colorBy + params.filaments); mesh groups skin bodies by this. */
   slots: Uint8Array;
   /** Exaggeration actually used (autoRelief or params.exaggeration), at the lowest point. */
