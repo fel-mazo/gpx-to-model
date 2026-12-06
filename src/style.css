@@ -36,7 +36,8 @@ body {
 }
 
 button,
-input {
+input,
+select {
   font: inherit;
   color: inherit;
 }
@@ -345,6 +346,18 @@ input[type='checkbox'] {
   min-width: 0;
 }
 
+.legend label.name {
+  cursor: pointer;
+}
+
+.legend li[hidden] {
+  display: none;
+}
+
+.legend li[data-id='base'] {
+  grid-column: 1 / -1;
+}
+
 /* Swatch of the filament the class prints with; --slot is set from main. */
 .legend .chip {
   width: 10px;
@@ -601,6 +614,12 @@ input[type='color']::-moz-color-swatch {
   background: var(--accent);
   color: #fff;
   opacity: 0.55;
+}
+
+.btn.primary.done:not(:hover) {
+  border-color: var(--ink);
+  background: var(--paper-hi);
+  color: var(--ink);
 }
 
 .btn.primary.stale {

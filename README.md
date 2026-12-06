@@ -35,7 +35,7 @@ npx tsx src/elevation.check.ts  # DEM box sampling (means, peaks)
 - 3MF: parts pre-assigned to extruders, flush-into-infill on, and the model centred on the selected bed (H2D: centre of the area both nozzles reach). Calibrated against Bambu Studio CLI slices (H2D 0.4, 0.20 mm, PLA): 4 filaments ≈ 11 h / 99 g waste vs 2 filaments ≈ 6.8 h / 25 g.
 
 ## Exports
-- **3MF, multi-colour**: one object made of named parts. A charcoal core plus plinth sits under a thin coloured skin per terrain class (ground, forest, water, rock, snow, urban, path). Bambu Studio and OrcaSlicer load the parts already assigned to filaments 1…N; in PrusaSlicer, assign them per part yourself. With fewer filaments, untick classes to merge them into ground.
+- **3MF, multi-colour**: one object made of named parts. A charcoal core plus plinth sits under a thin coloured skin per terrain class (ground, forest, water, rock, snow, urban, track). Bambu Studio and OrcaSlicer load the parts already assigned to filaments 1…N; in PrusaSlicer, assign them per part yourself. With fewer filaments, untick classes to merge them into ground.
 - **STL, single colour**: one watertight body. Terrain classes are told apart by surface texture: forest stipple, recessed rippled water, rough rock, hatched urban. The track is a raised ridge.
 
 ## Layout

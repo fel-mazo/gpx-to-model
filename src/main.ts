@@ -67,29 +67,30 @@ let trackCount = 0;
 
 type NumKey = { [K in keyof ModelParams]: ModelParams[K] extends number ? K : never }[keyof ModelParams];
 const FETCH_KEYS: NumKey[] = ['radiusKm', 'sizeMm', 'resolutionMm', 'rotationDeg'];
-// key, label, unit, step, min, max, group
-const FIELDS: [NumKey, string, string, number, number, number, string][] = [
-  ['radiusKm', 'Margin', 'km', 0.1, 0.2, 100, 'area'],
-  ['sizeMm', 'Longest side', 'mm', 5, 30, 400, 'area'],
-  ['resolutionMm', 'Cell size', 'mm', 0.05, 0.2, 3, 'area'],
-  ['rotationDeg', 'Rotation', '°', 5, 0, 359, 'area'],
-  ['reliefMm', 'Relief height', 'mm', 1, 2, 200, 'relief'],
-  ['exaggeration', 'Exaggeration', '×', 0.1, 0.25, 20, 'relief'],
-  ['baseMm', 'Plinth', 'mm', 0.5, 0.5, 30, 'relief'],
-  ['minTerrainMm', 'Min. terrain', 'mm', 0.2, 0, 20, 'relief'],
-  ['skinMm', 'Colour skin', 'mm', 0.2, 0.4, 20, 'relief'],
-  ['pathWidthMm', 'Width', 'mm', 0.2, 0.4, 8, 'path'],
-  ['pathRaiseMm', 'Raise', 'mm', 0.1, 0, 5, 'path'],
-  ['snowlineM', 'Snowline', 'm', 100, 0, 9000, 'terrain'],
-  ['rockSlopeDeg', 'Rock above', '°', 1, 5, 89, 'terrain'],
+// key, label, unit, step, min, max, group, hint
+const FIELDS: [NumKey, string, string, number, number, number, string, string][] = [
+  ['radiusKm', 'Margin', 'km', 0.1, 0.2, 100, 'area', 'Terrain kept around the track on every side'],
+  ['sizeMm', 'Longest side', 'mm', 5, 30, 400, 'area', 'Printed length of the longest side'],
+  ['resolutionMm', 'Cell size', 'mm', 0.05, 0.2, 3, 'area', 'Terrain grid spacing on the print: smaller is finer but slower'],
+  ['rotationDeg', 'Rotation', '°', 5, 0, 359, 'area', 'Turns the shape around the track'],
+  ['reliefMm', 'Relief height', 'mm', 1, 2, 200, 'relief', 'Height from the lowest to the highest point; the exaggeration follows'],
+  ['exaggeration', 'Exaggeration', '×', 0.1, 0.25, 20, 'relief', 'Vertical scale relative to the horizontal scale'],
+  ['baseMm', 'Plinth', 'mm', 0.5, 0.5, 30, 'relief', 'Solid base under the terrain; carries the label'],
+  ['minTerrainMm', 'Min. terrain', 'mm', 0.2, 0, 20, 'relief', 'Terrain thickness above the plinth at the lowest point'],
+  ['skinMm', 'Colour skin', 'mm', 0.2, 0.4, 20, 'relief', 'Thickness of the coloured layer over the charcoal core'],
+  ['pathWidthMm', 'Width', 'mm', 0.2, 0.4, 8, 'path', 'Width of the track ridge'],
+  ['pathRaiseMm', 'Raise', 'mm', 0.1, 0, 5, 'path', 'Height of the track ridge above the terrain'],
+  ['snowlineM', 'Snowline', 'm', 100, 0, 9000, 'terrain', 'Ground above this altitude becomes snow'],
+  ['rockSlopeDeg', 'Rock above', '°', 1, 5, 89, 'terrain', 'Slopes steeper than this become rock'],
 ];
 
-for (const [key, label, unit, step, min, max, group] of FIELDS) {
+for (const [key, label, unit, step, min, max, group, hint] of FIELDS) {
   const el = document.createElement('label');
   el.className = 'field';
   el.dataset.key = key;
   el.dataset.range = `${min}–${max} ${unit}`;
-  el.innerHTML = `<span>${label}</span><span class="input"><input type="number" step="${step}" min="${min}" max="${max}" value="${params[key]}" /><i>${unit}</i></span>`;
+  el.title = hint;
+  el.innerHTML = `<span>${label}</span><span class="input"><input type="number" step="${step}" min="${min}" max="${max}" value="${params[key]}" title="${hint}" /><i>${unit}</i></span>`;
   const input = el.querySelector('input')!;
   const apply = (v: number) => {
     if (v === params[key]) return;
@@ -112,7 +113,7 @@ for (const [key, label, unit, step, min, max, group] of FIELDS) {
     input.valueAsNumber = fixed;
     input.removeAttribute('aria-invalid');
     apply(fixed);
-    setStatus(`${label} must be between ${min} and ${max} ${unit}, so it was set to ${fixed} ${unit}.`, 'error');
+    setStatus(`${label} must be between ${min} and ${max} ${unit}, so it was set to ${fixed} ${unit}.${isStale() ? ` ${STALE}` : ''}`, 'error');
   });
   document.querySelector(`[data-group="${group}"]`)!.append(el);
 }
@@ -354,6 +355,15 @@ function paintSlotChips() {
   for (const [li, get] of bandChips) li.style.setProperty('--slot', colors[get()]);
 }
 
+/** Hide classes the model doesn't contain (ticked but absent: nothing to detect or colour); unticked ones stay to re-tick. */
+function showPresentClasses() {
+  const present = new Set(grid?.classes);
+  for (const li of document.querySelectorAll<HTMLElement>('#legend li')) {
+    const id = Number(li.dataset.id) as ClassId;
+    li.hidden = !!grid && li.dataset.id !== 'base' && params.enabled[id] && !present.has(id);
+  }
+}
+
 function updateTextureNote() {
   const used = LEGEND.filter((id): id is ClassId => id !== 'base' && params.enabled[id]).map(slotOf);
   $('texture-note').hidden =
@@ -362,16 +372,17 @@ function updateTextureNote() {
 
 for (const id of LEGEND) {
   const name = id === 'base' ? 'base' : CLASS_NAMES[id];
-  const label = id === 'base' ? 'Plinth' : name[0].toUpperCase() + name.slice(1);
+  const label = id === 'base' ? 'Plinth & label' : name[0].toUpperCase() + name.slice(1);
   const li = document.createElement('li');
   li.dataset.id = String(id);
   li.innerHTML =
     (id === 'base'
       ? '<span class="tick-spacer"></span>'
-      : id === 0 ? '<input type="checkbox" aria-label="Detect ground" checked disabled title="Ground is always included" />'
-      : id === 7 ? '<input type="checkbox" aria-label="Detect sea (untick to merge it into water)" title="Untick to merge into water" checked />'
-      : `<input type="checkbox" aria-label="Detect ${name}" checked />`) +
-    `<span class="name">${label}</span><i class="chip" aria-hidden="true"></i><select data-id="${id}" aria-label="${label} filament"></select>`;
+      : id === 0 ? '<input id="detect-0" type="checkbox" aria-label="Detect ground" checked disabled title="Ground is always included" />'
+      : id === 7 ? '<input id="detect-7" type="checkbox" aria-label="Detect sea (untick to merge it into water)" title="Untick to merge into water" checked />'
+      : `<input id="detect-${id}" type="checkbox" aria-label="Detect ${name}" checked />`) +
+    (id === 'base' ? `<span class="name">${label}</span>` : `<label class="name" for="detect-${id}">${label}</label>`) +
+    `<i class="chip" aria-hidden="true"></i><select data-id="${id}" aria-label="${label} filament"></select>`;
   li.querySelector<HTMLInputElement>('input[type=checkbox]:not([disabled])')?.addEventListener('change', (e) => {
     params.enabled[id as ClassId] = (e.target as HTMLInputElement).checked;
     li.classList.toggle('off', !params.enabled[id as ClassId]);
@@ -416,7 +427,7 @@ function renderNotes() {
   );
 }
 
-const READY = 'Model ready. Drag to orbit, scroll to zoom.';
+const READY = 'Model ready. Export it below; drag to orbit, scroll to zoom.';
 const STALE = 'Area or size changed. Generate to fetch the new terrain.';
 const isStale = () => $('generate').classList.contains('stale');
 
@@ -424,7 +435,15 @@ function updateStale() {
   const stale = !!track && fetchKey() !== genKey;
   if (stale === isStale()) return;
   $('generate').classList.toggle('stale', stale);
+  syncGenerate();
   if (!fetching) setStatus(stale ? STALE : grid ? READY : 'Generate to build the model.', 'ok');
+}
+
+/** Exports only the model the fields describe; Generate steps back once that model is built. */
+function syncGenerate() {
+  const current = !!grid && !isStale();
+  $('generate').classList.toggle('done', current);
+  if (!fetching) setExportable(current);
 }
 
 function setExportable(on: boolean) {
@@ -438,6 +457,7 @@ function clearModel() {
   labelBody = null;
   $('stats').hidden = $('reset-view').hidden = $('bed-warning').hidden = $('plan').hidden = $('label-note').hidden = true;
   setExportable(false);
+  $('generate').classList.remove('done');
   renderNotes();
 }
 
@@ -457,7 +477,7 @@ function gridSpec(points: LatLon[]): { spec: GridSpec; note?: string } {
   let cellMm = params.resolutionMm;
   let note: string | undefined;
   if ((wMm / cellMm) * (hMm / cellMm) > MAX_CELLS) {
-    cellMm = Math.sqrt((wMm * hMm) / MAX_CELLS);
+    cellMm = Math.ceil(Math.sqrt((wMm * hMm) / MAX_CELLS) * 20) / 20; // up to the field's 0.05 step
     note = `Cell size raised to ${cellMm.toFixed(2)} mm to keep the model under ${MAX_CELLS / 1000}k cells.`;
   }
   const nx = Math.max(2, Math.round(wMm / cellMm));
@@ -472,7 +492,7 @@ async function generate(cheap = false) {
   const t = track;
   const gen = $<HTMLButtonElement>('generate');
   try {
-    const key = fetchKey();
+    let key = fetchKey();
     if (!cheap) {
       genKey = key;
       gen.classList.remove('stale');
@@ -482,6 +502,12 @@ async function generate(cheap = false) {
       gen.disabled = true;
       setExportable(false);
       const { spec, note } = gridSpec(t.points);
+      if (spec.cellMm !== params.resolutionMm) {
+        // show what the model uses, so the field and the export agree
+        params.resolutionMm = spec.cellMm;
+        document.querySelector<HTMLInputElement>('[data-key="resolutionMm"] input')!.valueAsNumber = spec.cellMm;
+        genKey = key = fetchKey();
+      }
       const notes = note ? [note] : [];
       let partial = false;
       setStatus(`Fetching elevation for ${spec.nx} × ${spec.ny} cells…`);
@@ -517,6 +543,7 @@ async function generate(cheap = false) {
     if (id === run) {
       fetching = false;
       gen.disabled = false;
+      syncGenerate();
     }
   }
 }
@@ -541,7 +568,8 @@ async function rebuild(id: number, points: LatLon[]) {
   $('reset-view').hidden = false;
   showStats(spec);
   updateBed();
-  setExportable(true);
+  showPresentClasses();
+  syncGenerate();
   setStatus(isStale() ? STALE : READY, 'ok');
 }
 
@@ -722,8 +750,8 @@ function loadError(text: string) {
     fetching = false;
     genKey = '';
     $<HTMLButtonElement>('generate').disabled = false;
-    setExportable(!!grid);
     updateStale();
+    syncGenerate();
   }
   setStatus(text, 'error');
 }
@@ -863,6 +891,14 @@ async function exportAs(kind: '3mf' | 'stl') {
 
 $('export-3mf').addEventListener('click', () => exportAs('3mf'));
 $('export-stl').addEventListener('click', () => exportAs('stl'));
+
+// Name each panel section's controls after its heading, so "Width" is announced as part of "Track ridge".
+document.querySelectorAll<HTMLElement>('.panel .group').forEach((sec, i) => {
+  const h = sec.querySelector('h2')!;
+  h.id ||= `group-${i}`;
+  sec.setAttribute('role', 'group');
+  sec.setAttribute('aria-labelledby', h.id);
+});
 
 // ---------- contour motif ----------
 

@@ -46,7 +46,7 @@ const near = (got: number, want: number, tag: string) =>
 const p4 = plan(4, 2);
 near(p4.swaps, 138, '4 filaments');
 ok(p4.nozzleOf.get(0) !== p4.nozzleOf.get(1), '4 filaments: base and land must be on different nozzles');
-ok(p4.costliest[0]?.name === 'path', `4 filaments: path should cost most, got ${p4.costliest[0]?.name}`);
+ok(p4.costliest[0]?.name === 'track', `4 filaments: track should cost most, got ${p4.costliest[0]?.name}`);
 near(plan(3, 2).swaps, 132, '3 filaments');
 ok(plan(2, 2).swaps === 0, '2 filaments on 2 nozzles: no swaps');
 ok(plan(2, 1).swaps > 300, '2 filaments on 1 nozzle: core and skin swap on most layers');

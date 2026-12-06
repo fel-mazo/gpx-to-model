@@ -42,7 +42,7 @@ export const CLASS_NAMES: Record<ClassId, string> = {
   3: 'rock',
   4: 'snow',
   5: 'urban',
-  6: 'path',
+  6: 'track',
   7: 'sea',
 };
 
