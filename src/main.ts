@@ -471,7 +471,7 @@ function clearModel() {
   bodies = [];
   viewer.show([]);
   labelBody = null;
-  $('stats').hidden = $('reset-view').hidden = $('bed-warning').hidden = $('plan').hidden = $('label-note').hidden = true;
+  $('stats').hidden = $('reset-view').hidden = $('bed-warning').hidden = $('export-warning').hidden = $('plan').hidden = $('label-note').hidden = true;
   setExportable(false);
   $('generate').classList.remove('done');
   renderNotes();
@@ -539,6 +539,7 @@ async function generate(cheap = false) {
   const id = ++run;
   const t = track;
   const gen = $<HTMLButtonElement>('generate');
+  let fresh = false; // this run replaced data
   try {
     let key = fetchKey();
     if (!cheap) {
@@ -565,7 +566,9 @@ async function generate(cheap = false) {
           setProgress(done, total);
           setStatus(`Fetching elevation… ${done} of ${total}`);
         }).then((elev) => {
-          if (id === run) setStatus('Fetching land cover… small areas also query OpenStreetMap, which can take a minute.');
+          if (id !== run) return elev;
+          $('progress').removeAttribute('value'); // indeterminate: a full bar would read as done
+          setStatus('Fetching land cover… small areas also query OpenStreetMap, which can take a minute.');
           return elev;
         }),
         fetchLandcover(spec.bbox, spec.nx, spec.ny).catch((e) => {
@@ -579,13 +582,18 @@ async function generate(cheap = false) {
       ]);
       if (id !== run) return;
       data = { key, spec, elev, land, notes, partial };
+      fresh = true;
       renderNotes();
     }
     await rebuild(id, t.points);
   } catch (e) {
     if (id === run) {
-      clearModel();
-      setStatus(`Couldn't build the model: ${errMsg(e)}`, 'error');
+      // A failed download keeps the last model on screen, marked stale; a failed build clears it.
+      if (fetching && !fresh && data) {
+        genKey = data.key;
+        updateStale();
+      } else clearModel();
+      setStatus(`Couldn't build the model: ${errMsg(e)}. Generate to try again.`, 'error');
     }
   } finally {
     if (id === run) {
@@ -732,6 +740,9 @@ function updateBed() {
     ? `No room left for the prime tower: it needs ${b!.towerMm} mm free on the right`
     : 'Model is larger than the bed';
   $('bed-warning').hidden = ok || !grid;
+  // Same warning where the user acts: next to the Export buttons.
+  $('export-warning').textContent = $('bed-warning').textContent;
+  $('export-warning').hidden = $('bed-warning').hidden;
   updatePlan();
 }
 
@@ -916,7 +927,7 @@ addEventListener('drop', (e) => {
 
 // ---------- export ----------
 
-function download(bytes: Uint8Array, ext: string, type: string) {
+function download(bytes: Uint8Array, ext: string, type: string): string {
   // Strip Latin accents and emoji variation selectors, keep any script's letters and digits (and their marks).
   const slug =
     (track?.name ?? '')
@@ -930,6 +941,7 @@ function download(bytes: Uint8Array, ext: string, type: string) {
   const a = Object.assign(document.createElement('a'), { href: url, download: `${slug}.${ext}` });
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 5000);
+  return a.download;
 }
 
 async function exportAs(kind: '3mf' | 'stl') {
@@ -937,13 +949,12 @@ async function exportAs(kind: '3mf' | 'stl') {
   try {
     setStatus(kind === '3mf' ? 'Writing 3MF…' : 'Building single-colour mesh…');
     await tick();
-    if (kind === '3mf') {
-      const b = bed();
-      download(export3MF(bodies, track?.name, b ? placement(b).centre : undefined), '3mf', 'model/3mf');
-    } else {
-      download(exportSTL([...buildBodies(grid, params, 'single'), ...(labelBody ? [labelBody] : [])]), 'stl', 'model/stl');
-    }
-    setStatus(`Exported ${kind.toUpperCase()}.`, 'ok');
+    const b = bed();
+    const name =
+      kind === '3mf'
+        ? download(export3MF(bodies, track?.name, b ? placement(b).centre : undefined), '3mf', 'model/3mf')
+        : download(exportSTL([...buildBodies(grid, params, 'single'), ...(labelBody ? [labelBody] : [])]), 'stl', 'model/stl');
+    setStatus(`Saved ${name} to your downloads.`, 'ok');
   } catch (e) {
     setStatus(`Export failed: ${errMsg(e)}`, 'error');
   }

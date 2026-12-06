@@ -669,6 +669,26 @@ progress[hidden] {
   display: none;
 }
 
+/* Unknown duration (land cover): a sweep, so the bar never sits full and looks done. */
+progress:indeterminate {
+  background: linear-gradient(90deg, var(--rule) 40%, var(--accent) 50%, var(--rule) 60%) 100% 0 / 300% 100%;
+  animation: progress-sweep 1.6s linear infinite;
+}
+
+progress:indeterminate::-webkit-progress-bar {
+  background: transparent;
+}
+
+progress:indeterminate::-moz-progress-bar {
+  background: transparent;
+}
+
+@keyframes progress-sweep {
+  to {
+    background-position: 0 0;
+  }
+}
+
 .status {
   margin: 8px 0 0;
   min-height: 1.45em;
@@ -957,6 +977,7 @@ body.dragging .stage::after {
 @media (prefers-reduced-motion: reduce) {
   * {
     transition: none !important;
+    animation: none !important;
   }
 }
 
